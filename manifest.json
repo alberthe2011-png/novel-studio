@@ -1,0 +1,11 @@
+{
+    "display_name": "小说工坊 (Novel Studio)",
+    "loading_order": 101,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "user",
+    "version": "1.0.0",
+    "homePage": ""
+}
