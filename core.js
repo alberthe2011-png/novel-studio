@@ -9,6 +9,7 @@ export const ext = (extension_settings[MODULE] ??= {
     settings: { chunkSize: 5000, maxChunks: 40, chapterCap: 12, sceneWords: 1200, chapterWords: 2000 },
     template: ''
 });
+ext.api ??= { mode: 'own', base: 'https://open.bigmodel.cn/api/paas/v4', key: '', model: 'glm-4.5-flash', think: 'disabled' };
 
 export const bus = {
     map: {},
@@ -64,8 +65,111 @@ export function staleAfter(id) {
     bus.emit('steps:changed');
 }
 
-export async function llm(prompt) {
-    return (await generateQuietPrompt(prompt, false, true) || '').trim();
+// ---- 独立解析通道: 自实现流式客户端 ----
+async function chatStream(prompt, opts = {}) {
+    const cfg = ext.api;
+    if (!cfg.key) throw new Error('解析通道未配置API Key：请到「🔌 解析通道」面板填写');
+    const ctrl = new AbortController();
+    let lastByte = Date.now();
+    const t0 = Date.now();
+    let firstByteMs = -1, mainLen = 0, thinkLen = 0;
+    let content = '';
+    const idle = setInterval(() => { if (Date.now() - lastByte > 45000) ctrl.abort('idle-timeout'); }, 3000);
+    const total = setTimeout(() => ctrl.abort('total-timeout'), 300000);
+    try {
+        const res = await fetch(cfg.base.replace(/\/+$/, '') + '/chat/completions', {
+            method: 'POST',
+            signal: ctrl.signal,
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + cfg.key },
+            body: JSON.stringify({
+                model: cfg.model || 'glm-4.5-flash',
+                messages: [{ role: 'user', content: prompt }],
+                stream: true,
+                temperature: 0.7,
+                max_tokens: 8000,
+                ...(cfg.think === 'disabled' ? { thinking: { type: 'disabled' } } : { thinking: { type: 'enabled' } })
+            })
+        });
+        if (!res.ok) {
+            const errText = await res.text().catch(() => '');
+            throw new Error(`HTTP ${res.status}: ${errText.slice(0, 200)}`);
+        }
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('event-stream')) {
+            const d = await res.json();
+            const out = d.choices?.[0]?.message?.content || '';
+            bus.emit('llm:progress', { text: `非流式返回 ${out.length} 字` });
+            return out;
+        }
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            lastByte = Date.now();
+            if (firstByteMs < 0) firstByteMs = Date.now() - t0;
+            buf += dec.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop();
+            for (const line of lines) {
+                const s = line.trim();
+                if (!s.startsWith('data:')) continue;
+                const pay = s.slice(5).trim();
+                if (pay === '[DONE]') continue;
+                try {
+                    const j = JSON.parse(pay);
+                    const d = j.choices?.[0]?.delta || {};
+                    if (d.reasoning_content) thinkLen += d.reasoning_content.length;
+                    if (d.content) {
+                        content += d.content;
+                        mainLen = content.length;
+                        bus.emit('llm:progress', { text: `${opts.label || ''} 生成中… 主${mainLen}字 思考${thinkLen}字` });
+                    }
+                } catch {}
+            }
+        }
+        if (!content) throw new Error('流结束但没有任何内容(模型空返回)');
+        return content;
+    } catch (e) {
+        if (ctrl.signal.reason === 'idle-timeout') throw new Error('静默超时：45秒未收到任何数据，连接已中止(疑似流挂死)');
+        if (ctrl.signal.reason === 'total-timeout') throw new Error('总超时：300秒未完成');
+        throw e;
+    } finally {
+        clearInterval(idle);
+        clearTimeout(total);
+        ext.lastCall = { ms: Date.now() - t0, firstByteMs, mainLen, thinkLen, ts: Date.now() };
+    }
+}
+
+function withTimeout(promise, ms, label) {
+    let t;
+    return Promise.race([
+        promise,
+        new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${label} 超时(${Math.round(ms / 1000)}秒)`)), ms); })
+    ]).finally(() => clearTimeout(t));
+}
+
+export async function llm(prompt, opts = {}) {
+    if (ext.api.mode === 'st') {
+        return await withTimeout(generateQuietPrompt(prompt, false, true), 300000, '酒馆主连接');
+    }
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+            return await chatStream(prompt, opts);
+        } catch (e) {
+            lastErr = e;
+            const msg = String(e.message || e);
+            if (attempt === 1 && !/HTTP 40[13]|API Key/i.test(msg) && /超时|abort|network|fetch|HTTP 5\d\d|Failed/i.test(msg)) continue;
+            throw new Error(`解析通道调用失败: ${msg}`);
+        }
+    }
+    throw new Error(`解析通道调用失败(已重试一次): ${lastErr.message}`);
+}
+export async function llmTest() {
+    const out = await chatStream('只回复两个字母: OK');
+    return { out, ms: ext.lastCall.ms, firstByteMs: ext.lastCall.firstByteMs };
 }
 
 export function chunkText(text, size, overlap = 200) {
@@ -107,7 +211,6 @@ export function download(filename, content, type = 'application/json') {
 }
 export function downloadJSON(filename, obj) { download(filename, JSON.stringify(obj, null, 4)); }
 
-// ---- 修复式JSON解析(五层兜底) ----
 function extractBalanced(t) {
     const pos = ['{', '['].map(c => t.indexOf(c)).filter(i => i >= 0);
     if (!pos.length) return null;
@@ -170,9 +273,7 @@ export function safeJSON(text) {
     try { return JSON.parse(full); } catch {}
     try { return JSON.parse(full.replace(/,\s*([}\]])/g, '$1')); } catch {}
     const tr = repairTruncated(t) || repairTruncated(full);
-    if (tr) {
-        try { return JSON.parse(tr.replace(/,\s*([}\]])/g, '$1')); } catch {}
-    }
+    if (tr) { try { return JSON.parse(tr.replace(/,\s*([}\]])/g, '$1')); } catch {} }
     return null;
 }
 
