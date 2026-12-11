@@ -6,11 +6,11 @@ export const title = 'A·解析（上传小说→自动提取素材）';
 
 export function html() {
     return `
-    <div class="ne-status">本步做什么：把小说按块切开，逐块提取【剧情/角色/场景/玩法】，最后合并成素材库。被拦截的块会自动降级重试。</div>
+    <div class="ne-status">本步做什么：把小说按块切开，逐块提取【剧情/角色/场景/玩法】，最后合并成素材库。</div>
     <label>第一步：选择小说文件（txt/md，可多选，自动识别编码）</label>
     <button id="ex_file_btn" class="menu_button" style="width:100%">📂 选择小说文件</button>
     <input id="ex_file" type="file" accept=".txt,.md" multiple style="display:none" />
-    <label>或直接粘贴文本（与选文件二选一）</label>
+    <label>或直接粘贴文本（粘贴后自动载入全文）</label>
     <textarea id="ex_text" class="text_pole textarea_compact" rows="4" placeholder="粘贴小说文本"></textarea>
     <div class="ns-row">
         <span>每块字数<input id="ex_chunk" type="number" min="1500" max="12000" step="500"></span>
@@ -27,10 +27,29 @@ export function html() {
     </div>
     <div class="ne-progress"><div id="ex_bar" class="ne-progress-bar"></div></div>
     <div id="ex_stat" class="ne-status">就绪</div>
-    <div id="ex_diag" class="ne-status"></div>`;
+    <div id="ex_diag" class="ne-status"></div>
+    <label>📖 全文分页预览（核对全文是否完整载入，不影响解析）</label>
+    <div class="ns-row">
+        <span>每页字数
+            <select id="ex_pgsize">
+                <option value="3000">3000</option>
+                <option value="5000" selected>5000</option>
+                <option value="10000">10000</option>
+            </select>
+        </span>
+        <span>跳到页<input id="ex_pgjump" type="number" min="1"></span>
+    </div>
+    <div class="ne-buttons">
+        <button id="ex_pgprev" class="menu_button">◀ 上一页</button>
+        <button id="ex_pgnext" class="menu_button">下一页 ▶</button>
+        <button id="ex_pggo" class="menu_button">跳转</button>
+    </div>
+    <div id="ex_pginfo" class="ne-status"></div>
+    <div id="ex_pgview" class="ne-status" style="max-height:320px"></div>`;
 }
 
 let aborted = false, running = false;
+let pg = 1, pgSize = 5000;
 
 async function run(root) {
     const st = m => { root.querySelector('#ex_stat').textContent = m; };
@@ -90,19 +109,17 @@ async function run(root) {
     running = false;
     root.querySelector('#ex_start').disabled = false;
     root.querySelector('#ex_abort').disabled = true;
-    if (aborted) { st('已中止（已完成的块保留，可再次点击继续剩余部分）'); return; }
+    if (aborted) { st('已中止（已完成的块保留，再次点击会继续处理剩余块）'); return; }
     st('合并档案中…');
     p.artifacts.s2_ir = await mergeIR(p.artifacts.s2_chunks, p.meta.name, p.requirements);
     const atomCount = (p.artifacts.s2_ir.atoms_raw || []).length;
     setStep('S2', 'done', `${chunks.length}块｜成功${stat.ok} 失败${stat.fail} 被拒${stat.refused} 跳过${stat.blocked}`);
     bus.emit('extract:done');
-    st(`解析完成！提取结果：剧情/角色/场景已入库，玩法原子 ${atomCount} 个。\n` +
-        (stat.fail ? `⚠ 有 ${stat.fail} 块解析失败，点下方"查看失败样本"诊断。常见原因：响应长度不足(去设置调到2048+)或通道拦截。\n` : '') +
-        (atomCount === 0 && stat.ok > 0 ? '⚠ 提取成功但玩法原子为0：可到H面板把掩码切到off再解析一次对比；若仍为0，点"查看失败样本"把内容发我。\n' : '') +
-        '下一步：到 B·玩法库 和 C·角色 面板点"从解析结果导入"。');
-    if (firstFailRaw) {
-        root.querySelector('#ex_diag').textContent = '【失败样本·供诊断】\n' + firstFailRaw;
-    }
+    st(`解析完成！玩法原子 ${atomCount} 个。` +
+        (stat.fail ? `\n⚠ ${stat.fail} 块解析失败，见下方"失败样本"。常见原因：响应长度不足(调到2048+)或通道拦截。` : '') +
+        (atomCount === 0 && stat.ok > 0 ? `\n⚠ 有成功块但原子为0：到H面板把掩码切off再对比解析一次；仍为0就把失败样本发我。` : '') +
+        '\n下一步：B·玩法库 和 C·角色 面板各点一次"从解析结果导入"。');
+    if (firstFailRaw) root.querySelector('#ex_diag').textContent = '【失败样本·诊断用】\n' + firstFailRaw;
 }
 
 function buildChunkPrompt(m, i, total, book, req, abstract) {
@@ -160,6 +177,18 @@ export function mount(root) {
     root.querySelector('#ex_req').value = p.requirements;
     const st = m => { root.querySelector('#ex_stat').textContent = m; };
 
+    function totalPages() { return Math.max(1, Math.ceil((p.artifacts.s1_text || '').length / pgSize)); }
+    function renderPage() {
+        const t = p.artifacts.s1_text || '';
+        const total = t.length;
+        const tp = totalPages();
+        if (pg > tp) pg = tp;
+        if (pg < 1) pg = 1;
+        const a = (pg - 1) * pgSize, b = Math.min(pg * pgSize, total);
+        root.querySelector('#ex_pgview').textContent = t.slice(a, b) || '（尚无文本：先选择文件或粘贴）';
+        root.querySelector('#ex_pginfo').textContent = `第 ${pg}/${tp} 页｜本页覆盖第 ${a + 1}~${b} 字｜全文共 ${total} 字｜按每块${p.settings.chunkSize}字预计切块 ${Math.ceil(total / p.settings.chunkSize)} 个`;
+    }
+
     root.querySelector('#ex_file_btn').addEventListener('click', () => root.querySelector('#ex_file').click());
     root.querySelector('#ex_file').addEventListener('change', async (ev) => {
         const files = Array.from(ev.target.files || []);
@@ -170,14 +199,15 @@ export function mount(root) {
         p.artifacts.s1_text = joined;
         save();
         setStep('S1', 'done', `共${joined.length}字`);
-        root.querySelector('#ex_text').value = joined.slice(0, 3000) + (joined.length > 3000 ? `\n…(预览只显示开头，全文${joined.length}字已完整载入，不影响解析)` : '');
-        st(`✅ 全文 ${joined.length} 字已完整载入（上方只是预览，不是缺失）。可以开始解析了。`);
+        pg = 1; renderPage();
+        st(`✅ 全文 ${joined.length} 字已完整载入（用下方分页预览核对，翻到最后一页看结尾）。可以开始解析了。`);
     });
     root.querySelector('#ex_text').addEventListener('change', () => {
         const v = root.querySelector('#ex_text').value.trim();
         if (v) {
             p.artifacts.s1_text = v; save();
             setStep('S1', 'done', `共${v.length}字`);
+            pg = 1; renderPage();
             st(`✅ 粘贴文本已载入，共 ${v.length} 字。可以开始解析了。`);
         }
     });
@@ -186,6 +216,13 @@ export function mount(root) {
     });
     root.querySelector('#ex_start').addEventListener('click', () => run(root));
     root.querySelector('#ex_abort').addEventListener('click', () => { aborted = true; });
+
+    root.querySelector('#ex_pgprev').addEventListener('click', () => { pg--; renderPage(); });
+    root.querySelector('#ex_pgnext').addEventListener('click', () => { pg++; renderPage(); });
+    root.querySelector('#ex_pggo').addEventListener('click', () => { pg = Math.max(1, Number(root.querySelector('#ex_pgjump').value) || 1); renderPage(); });
+    root.querySelector('#ex_pgsize').addEventListener('change', (ev) => { pgSize = Number(ev.target.value) || 5000; pg = 1; renderPage(); });
+
+    renderPage();
 }
 
 bus.on('extract:ir', ({ set }) => set(project().artifacts.s2_ir || {}));
