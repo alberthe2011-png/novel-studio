@@ -7,8 +7,10 @@ import * as E from './planner.js';
 import * as F from './packets.js';
 import * as G from './cardforge.js';
 import * as H from './mask.js';
+import * as I from './injector.js';
 
-const MODULES = [A, B, C, D, E, F, G, H];
+
+const MODULES = [A, B, C, D, I, E, F, G, H];
 const ORDER = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const NAMES = { S1: '①导入解码', S2: '②解析', S3: '③玩法库', S4: '④角色语感', S5: '⑤章节规划', S6: '⑥变体', S7: '⑦卡锻造' };
 
@@ -17,6 +19,7 @@ const TITLES = {
     lexicon: 'B·玩法库（互动玩法集合，可手动编辑）',
     characters: 'C·角色·语感（人物设定与状态卡）',
     variants: 'D·变体工坊（玩法自动演变，如坐→躺）',
+    injector: 'I·剧情注入（往NSFW场景织入新行为）',
     planner: 'E·章节规划（自动挑出性张力最高的片段编排成章）',
     packets: 'F·素材包（生成写作素材包，复制给你的LLM用）',
     cardforge: 'G·卡锻造（打包成酒馆角色卡，导入即用）',
