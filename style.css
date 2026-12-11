@@ -29,3 +29,10 @@
 .vbtn.gray{background:#374151}
 .vprev{border:1px solid #2c2e34;border-radius:8px;padding:8px;margin:6px 0}
 .vbadge{display:inline-block;background:#374151;border-radius:4px;padding:0 6px;font-size:11px;margin-left:4px}
+/* ============ 🧬 变体实验室 ============ */
+.vl-box{border:1px solid #2c2e34;border-radius:8px;padding:8px;margin-bottom:10px}
+.vl-box summary{cursor:pointer;color:#c4b5fd;font-weight:bold}
+.vchip{display:inline-block;border:1px solid #4b5563;border-radius:14px;padding:2px 10px;margin:3px;cursor:pointer;user-select:none;font-size:12px}
+.vchip.on{background:#7c3aed;border-color:#7c3aed;color:#fff}
+.vl-row{border:1px solid #2c2e34;border-radius:6px;padding:6px;margin:4px 0;font-size:13px}
+.vbadge{display:inline-block;background:#374151;border-radius:4px;padding:0 6px;font-size:11px;margin-left:4px}
