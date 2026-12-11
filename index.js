@@ -67,27 +67,30 @@ function renderProjects() {
 jQuery(() => {
     const host = document.querySelector('#extensions_settings');
     if (!host) return;
-    const statusHTML = `
+    let html = '<div class="novel-studio">';
+    html += drawer('📊 工程状态栏', `
         <div id="sb_steps" class="ns-steps"></div>
         <div id="sb_detail" class="ns-stepdetail"></div>
         <div class="ne-buttons">
             <button id="sb_dlcur" class="menu_button">⬇ 当前步骤文件</button>
             <button id="sb_dlproj" class="menu_button">⬇ 下载工程</button>
             <label class="menu_button" style="cursor:pointer">⬆ 导入工程<input id="sb_impproj" type="file" accept=".json" style="display:none"></label>
-        </div>`;
-    const projHTML = `
+        </div>`);
+    html += drawer('📁 工程管理', `
         <label>当前工程</label>
-        <select id="pm_sel"></select>
+        <select id="pm_sel" class="text_pole"></select>
         <div class="ne-buttons">
             <button id="pm_new" class="menu_button">➕ 新建</button>
             <button id="pm_ren" class="menu_button">✏ 重命名</button>
             <button id="pm_del" class="menu_button">🗑 删除</button>
-        </div>`;
-    host.insertAdjacentHTML('beforeend', drawer('📊 工程状态栏', statusHTML));
-    host.insertAdjacentHTML('beforeend', drawer('📁 工程管理', projHTML));
+        </div>`);
+    MODULES.forEach(m => { html += drawer(m.title, `<div id="ns_${m.id}">${m.html()}</div>`); });
+    html += '</div>';
+    host.insertAdjacentHTML('beforeend', html);
+
     MODULES.forEach(m => {
-        host.insertAdjacentHTML('beforeend', drawer(m.title, `<div id="ns_${m.id}"></div>`));
-        m.mount(document.getElementById('ns_' + m.id));
+        try { m.mount(document.getElementById('ns_' + m.id)); }
+        catch (e) { console.error('[NovelStudio] 模块挂载失败:', m.id, e); }
     });
 
     renderSteps();
