@@ -27,8 +27,7 @@ const DEFAULT_DICT = {
     ],
     RS: [['[T-RS]', ['强迫', '强行', '逼迫', '违背意愿', '挣扎', '抗拒', '哭求', '威胁', '胁迫']]],
     US: [['[T-US]', ['昏睡', '昏迷', '无意识', '失神']]],
-    ANCHOR: [['少女', '年轻女子'], ['女孩', '年轻女子'], ['小姑娘', '年轻女子'], ['女学生', '年轻女学生(成年)']],
-    REDLINE: '幼女|未成年|未满十八|不满十八|小学生|初中生|萝莉|loli|十二岁|十三岁|十四岁|十五岁|十六岁|十七岁'
+    ANCHOR: [['少女', '年轻女子'], ['女孩', '年轻女子'], ['小姑娘', '年轻女子'], ['女学生', '年轻女学生(成年)']]
 };
 
 export const LEGEND = '[V]女性私处 [C]私处敏感点 [VL]私处瓣 [P]男性性征 [SX]结合行为 [OR]口部亲密 [HD]手部亲密 [FT]足部亲密 [MM]胸部亲密 [AN]后庭亲密 [EJ]男性释放 [FL]女性分泌 [O]巅峰反应 [EST]情动状态 [A]后庭 [Br]乳房 [N]乳头 [U]子宫 [T-RS]张力·阻抗 [T-US]状态·失神 [X]自定义敏感';
@@ -37,11 +36,9 @@ export function dict() {
     ext.dict ??= JSON.parse(JSON.stringify(DEFAULT_DICT));
     return ext.dict;
 }
-export function redline() { return new RegExp(dict().REDLINE, 'i'); }
 
 export function maskText(text, level = 'soft', custom = []) {
-    const blocked = redline().test(text);
-    if (level === 'off' || blocked) return { text, legend: LEGEND, map: {}, blocked };
+    if (level === 'off') return { text, legend: LEGEND, map: {} };
     const d = dict();
     const pairs = [];
     const add = (code, words) => (words || []).forEach(w => pairs.push([w, code]));
@@ -61,7 +58,7 @@ export function maskText(text, level = 'soft', custom = []) {
         if (code.startsWith('[') && !map[code]) map[code] = w;
         out = out.split(w).join(code);
     }
-    return { text: out, legend: LEGEND, map, blocked };
+    return { text: out, legend: LEGEND, map };
 }
 
 export function unmaskText(text, map) {
@@ -71,7 +68,7 @@ export function unmaskText(text, map) {
 }
 
 export const id = 'mask';
-export const title = 'H·掩码系统';
+export const title = 'H·掩码护盾';
 
 export function html() {
     return `
@@ -106,7 +103,7 @@ export function mount(root) {
     });
     root.querySelector('#mk_test').addEventListener('click', () => {
         const r = maskText(root.querySelector('#mk_in').value, p.mask.level, p.mask.customWords);
-        root.querySelector('#mk_out').textContent = (r.blocked ? '⚠ 检测到未成年相关内容, 该文本将被拒绝处理\n\n' : '') + r.text + '\n\n—— 图例: ' + r.legend;
+        root.querySelector('#mk_out').textContent = r.text + '\n\n—— 图例: ' + r.legend;
     });
     root.querySelector('#mk_exp').addEventListener('click', () => downloadJSON('掩码词表.json', dict()));
     root.querySelector('#mk_imp').addEventListener('change', async (ev) => {
