@@ -4,8 +4,6 @@ import { maskText } from './mask.js';
 export const id = 'extractor';
 export const title = 'A·解析（上传小说→自动提取素材）';
 
-// 只有"含拒绝词 且 不含任何JSON结构"才判定为被拒
-// (模型输出的JSON里出现角色台词"对不起"不再误判)
 const isRefusal = (raw) => !!raw && REFUSAL.test(raw) && !/[{\[]/.test(raw);
 
 export function html() {
@@ -73,7 +71,7 @@ async function run(root) {
     p.artifacts.s2_chunks = [];
     const rawlog = [];
     p.artifacts.s2_rawlog = rawlog;
-    const stat = { ok: 0, refused: 0, blocked: 0, fail: 0 };
+    const stat = { ok: 0, refused: 0, fail: 0 };
     setStep('S2', 'run', `0/${chunks.length}`);
     running = true; aborted = false;
     root.querySelector('#ex_start').disabled = true;
@@ -82,15 +80,6 @@ async function run(root) {
         if (aborted) break;
         st(`解析片段 ${i + 1}/${chunks.length}…`);
         const m = maskText(chunks[i], p.mask.level, p.mask.customWords);
-        if (m.blocked) {
-            stat.blocked++;
-            p.artifacts.s2_chunks.push({ blocked: true });
-            rawlog.push({ 块: i + 1, 结果: '红线跳过(未成年相关)' });
-            st(`片段${i + 1}：含未成年相关内容，按红线跳过`);
-            bar(i + 1, chunks.length);
-            save();
-            continue;
-        }
         let raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false));
         if (isRefusal(raw)) {
             st(`片段${i + 1}被拦截，自动降级重试…`);
@@ -114,19 +103,19 @@ async function run(root) {
         }
         save();
         bar(i + 1, chunks.length);
-        st(`进度 ${i + 1}/${chunks.length}｜成功${stat.ok} 被拒${stat.refused} 失败${stat.fail} 跳过${stat.blocked}`);
+        st(`进度 ${i + 1}/${chunks.length}｜成功${stat.ok} 被拒${stat.refused} 失败${stat.fail}`);
     }
     running = false;
     root.querySelector('#ex_start').disabled = false;
     root.querySelector('#ex_abort').disabled = true;
-    if (aborted) { st('已中止（已完成的块保留，再次点击会继续处理剩余块）'); return; }
+    if (aborted) { st('已中止（已完成的块保留）'); return; }
     st('合并档案中…');
     p.artifacts.s2_ir = await mergeIR(p.artifacts.s2_chunks, p.meta.name, p.requirements);
     const atomCount = (p.artifacts.s2_ir.atoms_raw || []).length;
-    setStep('S2', 'done', `${chunks.length}块｜成功${stat.ok} 失败${stat.fail} 被拒${stat.refused} 跳过${stat.blocked}`);
+    setStep('S2', 'done', `${chunks.length}块｜成功${stat.ok} 失败${stat.fail} 被拒${stat.refused}`);
     bus.emit('extract:done');
-    st(`解析完成！玩法原子 ${atomCount} 个。\n` +
-        (atomCount === 0 ? '⚠ 原子为0：点"⬇ 下载解析日志"，把文件内容发我即可定位。\n' : '下一步：B·玩法库 和 C·角色 面板各点一次"从解析结果导入"。'));
+    st(`解析完成！玩法原子 ${atomCount} 个。` +
+        (atomCount === 0 ? '\n⚠ 原子为0：点"⬇ 下载解析日志"把文件内容发我定位。' : '\n下一步：B·玩法库 和 C·角色 面板各点一次"从解析结果导入"。'));
 }
 
 function buildChunkPrompt(m, i, total, book, req, abstract) {
@@ -141,7 +130,7 @@ ${m.text}
 }
 
 async function mergeIR(chunks, book, req) {
-    const ok = chunks.filter(c => c && !c.blocked && !c.refused && !c.parseFail);
+    const ok = chunks.filter(c => c && !c.refused && !c.parseFail);
     const uniq = a => [...new Set(a)];
     const atoms = []; const seenA = new Set();
     ok.flatMap(c => c.atoms || []).forEach(a => {
