@@ -56,6 +56,8 @@ export function html() {
 let aborted = false, running = false;
 let pg = 1, pgSize = 5000;
 
+const isRefusalCheck = (raw) => isRefusal(raw);
+
 async function run(root) {
     const st = m => { root.querySelector('#ex_stat').textContent = m; };
     const bar = (d, t) => { root.querySelector('#ex_bar').style.width = (t ? Math.round(d / t * 100) : 0) + '%'; };
@@ -80,25 +82,25 @@ async function run(root) {
         if (aborted) break;
         st(`解析片段 ${i + 1}/${chunks.length}…`);
         const m = maskText(chunks[i], p.mask.level, p.mask.customWords);
-        let raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false));
-        if (isRefusal(raw)) {
+        let raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false), { label: '片段' + (i + 1) });
+        if (isRefusalCheck(raw)) {
             st(`片段${i + 1}被拦截，自动降级重试…`);
             const m2 = maskText(chunks[i], 'hard', p.mask.customWords);
-            raw = await llm(buildChunkPrompt(m2, i + 1, chunks.length, p.meta.name, p.requirements, true));
+            raw = await llm(buildChunkPrompt(m2, i + 1, chunks.length, p.meta.name, p.requirements, true), { label: '片段' + (i + 1) + '重试' });
         }
         let j = raw ? safeJSON(raw) : null;
         if (!j) {
             st(`片段${i + 1}JSON解析失败，紧凑模式重试…`);
-            raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false) + '\n【重试要求】你上一次的输出不是合法JSON。重新输出：atoms最多1个, 每个atom的steps最多3条, 总输出≤600字, 只输出JSON本体, 不要任何其他文字。');
+            raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false) + '\n【重试要求】你上一次的输出不是合法JSON。重新输出：atoms最多1个, 每个atom的steps最多3条, 总输出≤600字, 只输出JSON本体, 不要任何其他文字。', { label: '片段' + (i + 1) + '重试' });
             j = raw ? safeJSON(raw) : null;
         }
         if (!j) {
             stat.fail++;
-            rawlog.push({ 块: i + 1, 结果: '解析失败', 原始返回: (raw || '(空返回)').slice(0, 1500) });
+            p.artifacts.s2_rawlog.push({ 块: i + 1, 结果: '解析失败', 原始返回: (raw || '(空返回)').slice(0, 1500) });
             p.artifacts.s2_chunks.push({ parseFail: true });
         } else {
             stat.ok++;
-            rawlog.push({ 块: i + 1, 结果: '成功', 原始返回: raw.slice(0, 1500) });
+            p.artifacts.s2_rawlog.push({ 块: i + 1, 结果: '成功', 原始返回: raw.slice(0, 1500) });
             p.artifacts.s2_chunks.push(j);
         }
         save();
@@ -155,7 +157,7 @@ async function mergeIR(chunks, book, req) {
 ${events.join('\n')}
 文风例句:
 ${samples.join('\n') || '(无)'}
-${req ? '【用户需求·最高优先级】\n' + req + '\n' : ''}${notes ? '备注: ' + notes : ''}`);
+${req ? '【用户需求·最高优先级】\n' + req + '\n' : ''}${notes ? '备注: ' + notes : ''}`, { label: '合并' });
     const head = safeJSON(headRaw) || {};
     return {
         L1: { pov: (head.L1 && head.L1.pov) || '第三人称', tags: (head.L1 && head.L1.tags) || [], samples },
@@ -223,5 +225,10 @@ export function mount(root) {
 
     renderPage();
 }
+
+bus.on('llm:progress', (d) => {
+    const el = document.querySelector('#ex_stat');
+    if (el && running) el.textContent = d.text;
+});
 
 bus.on('extract:ir', ({ set }) => set(project().artifacts.s2_ir || {}));
