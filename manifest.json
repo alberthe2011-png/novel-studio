@@ -3,7 +3,7 @@
     "loading_order": 101,
     "requires": [],
     "optional": [],
-    "js": ["index.js", "vlab.js"],
+    "js": ["index.js"],
     "css": "style.css",
     "author": "user",
     "version": "1.0.0",
