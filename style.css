@@ -1,0 +1,17 @@
+.novel-studio label { display:block; margin-top:6px; font-weight:600; }
+.novel-studio .ns-row { display:flex; gap:10px; flex-wrap:wrap; margin:6px 0; }
+.novel-studio .ns-row > span { flex:1; min-width:120px; }
+.novel-studio textarea { width:100%; }
+.novel-studio input[type=text] { width:100%; }
+.novel-studio .ne-buttons { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+.novel-studio .ne-progress { height:8px; background:var(--grey30, #444); border-radius:4px; margin-top:10px; overflow:hidden; }
+.novel-studio .ne-progress-bar { height:100%; width:0%; background:var(--golden, #c8a24a); transition:width .3s; }
+.novel-studio .ne-status { margin-top:6px; font-size:12px; opacity:.85; white-space:pre-wrap; max-height:140px; overflow:auto; }
+.ns-steps { display:flex; gap:4px; flex-wrap:wrap; margin:8px 0; }
+.ns-step { padding:4px 8px; border:1px solid var(--SmartThemeBorderColor, #666); border-radius:6px; font-size:12px; cursor:pointer; opacity:.55; }
+.ns-step.done { border-color:#2e8b57; color:#7fdca4; opacity:1; }
+.ns-step.run { border-color:#c8a24a; color:#e7c877; opacity:1; }
+.ns-step.stale { border-color:#b06f2e; color:#e2a35f; opacity:1; }
+.ns-step.fail { border-color:#a33; color:#e77; opacity:1; }
+.ns-step.cur { outline:1px solid #e2a35f; opacity:1; }
+.ns-stepdetail { font-size:12px; opacity:.85; white-space:pre-wrap; margin-top:6px; }
