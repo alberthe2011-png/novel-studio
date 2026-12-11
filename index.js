@@ -56,16 +56,18 @@ function artifactFile(stepId) {
     const p = project();
     const A = p.artifacts;
     const n = p.meta.name;
+    const J = (o) => (o === null || o === undefined) ? null : JSON.stringify(o, null, 4);
     switch (stepId) {
-        case 'S1': return [`${n}_S1_标准文本.txt`, A.s1_text || '', 'text/plain'];
-        case 'S2': return [`${n}_S2_五层IR.json`, A.s2_ir || null];
-        case 'S3': return [`${n}_S3_玩法库.json`, A.s3_lexicon || null];
-        case 'S4': return [`${n}_S4_角色档案.json`, A.s4_characters || null];
-        case 'S5': return [`${n}_S5_章节卡.json`, A.s5_chapters || null];
-        case 'S6': return [`${n}_S6_变体卡.json`, A.s6_variants || null];
-        case 'S7': return [`${n}_S7_角色卡.json`, A.s7_card || null];
+        case 'S1': return [`${n}_S1_标准文本.txt`, A.s1_text || null, 'text/plain'];
+        case 'S2': return [`${n}_S2_五层IR.json`, J(A.s2_ir)];
+        case 'S3': return [`${n}_S3_玩法库.json`, J(A.s3_lexicon)];
+        case 'S4': return [`${n}_S4_角色档案.json`, J(A.s4_characters)];
+        case 'S5': return [`${n}_S5_章节卡.json`, J(A.s5_chapters)];
+        case 'S6': return [`${n}_S6_变体卡.json`, J(A.s6_variants)];
+        case 'S7': return [`${n}_S7_角色卡.json`, J(A.s7_card)];
     }
     return null;
+
 }
 
 function renderSteps() {
