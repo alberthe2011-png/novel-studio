@@ -107,15 +107,72 @@ export function download(filename, content, type = 'application/json') {
 }
 export function downloadJSON(filename, obj) { download(filename, JSON.stringify(obj, null, 4)); }
 
+// ---- 修复式JSON解析(五层兜底) ----
+function extractBalanced(t) {
+    const pos = ['{', '['].map(c => t.indexOf(c)).filter(i => i >= 0);
+    if (!pos.length) return null;
+    const s = Math.min(...pos);
+    let depth = 0, inStr = false, esc = false;
+    for (let i = s; i < t.length; i++) {
+        const c = t[i];
+        if (inStr) {
+            if (esc) esc = false;
+            else if (c === '\\') esc = true;
+            else if (c === '"') inStr = false;
+            continue;
+        }
+        if (c === '"') inStr = true;
+        else if (c === '{' || c === '[') depth++;
+        else if (c === '}' || c === ']') { depth--; if (depth === 0) return t.slice(s, i + 1); }
+    }
+    return null;
+}
+function repairTruncated(t) {
+    const pos = ['{', '['].map(c => t.indexOf(c)).filter(i => i >= 0);
+    if (!pos.length) return null;
+    const s = Math.min(...pos);
+    const close = t[s] === '{' ? '}' : ']';
+    let depth = 0, inStr = false, esc = false, lastSafe = -1;
+    for (let i = s; i < t.length; i++) {
+        const c = t[i];
+        if (inStr) {
+            if (esc) esc = false;
+            else if (c === '\\') esc = true;
+            else if (c === '"') inStr = false;
+            continue;
+        }
+        if (c === '"') inStr = true;
+        else if (c === '{' || c === '[') depth++;
+        else if (c === '}' || c === ']') { depth--; if (depth === 0) return t.slice(s, i + 1); }
+        else if (depth === 1 && c === ',') lastSafe = i;
+    }
+    if (lastSafe <= s) return null;
+    const cut = t.slice(s, lastSafe);
+    let d = 0;
+    for (const c of cut) { if (c === '{' || c === '[') d++; else if (c === '}' || c === ']') d--; }
+    return cut + close.repeat(Math.max(1, d));
+}
 export function safeJSON(text) {
     if (!text) return null;
-    let t = String(text).trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+    let t = String(text).trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/```\s*$/, '')
+        .replace(/^(?:JSON|输出|结果)[:：]\s*/i, '')
+        .trim();
     try { return JSON.parse(t); } catch {}
-    const trySlice = (a, b) => { try { return JSON.parse(t.slice(a, b + 1)); } catch { return null; } };
-    const o1 = t.indexOf('{'), o2 = t.lastIndexOf('}');
-    if (o1 >= 0 && o2 > o1) { const r = trySlice(o1, o2); if (r) return r; }
-    const a1 = t.indexOf('['), a2 = t.lastIndexOf(']');
-    if (a1 >= 0 && a2 > a1) { const r = trySlice(a1, a2); if (r) return r; }
+    try { return JSON.parse(t.replace(/,\s*([}\]])/g, '$1')); } catch {}
+    const seg = extractBalanced(t);
+    if (seg) {
+        try { return JSON.parse(seg); } catch {}
+        try { return JSON.parse(seg.replace(/,\s*([}\]])/g, '$1')); } catch {}
+    }
+    const full = t.replace(/[""]/g, '"').replace(/['']/g, "'");
+    try { return JSON.parse(full); } catch {}
+    try { return JSON.parse(full.replace(/,\s*([}\]])/g, '$1')); } catch {}
+    const tr = repairTruncated(t) || repairTruncated(full);
+    if (tr) {
+        try { return JSON.parse(tr.replace(/,\s*([}\]])/g, '$1')); } catch {}
+    }
     return null;
 }
 
@@ -123,7 +180,4 @@ export const REFUSAL = /无法|不能协助|不能处理|抱歉|对不起|违反
 
 export function drawer(title, inner) {
     return `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>${title}</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content">${inner}</div></div>`;
-}
-export function esc(s) {
-    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
