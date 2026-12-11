@@ -12,6 +12,46 @@ const MODULES = [A, B, C, D, E, F, G, H];
 const ORDER = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const NAMES = { S1: '①导入解码', S2: '②解析', S3: '③玩法库', S4: '④角色语感', S5: '⑤章节规划', S6: '⑥变体', S7: '⑦卡锻造' };
 
+const TITLES = {
+    extractor: 'A·解析（上传小说→自动提取素材）',
+    lexicon: 'B·玩法库（互动玩法集合，可手动编辑）',
+    characters: 'C·角色·语感（人物设定与状态卡）',
+    variants: 'D·变体工坊（玩法自动演变，如坐→躺）',
+    planner: 'E·章节规划（自动挑出性张力最高的片段编排成章）',
+    packets: 'F·素材包（生成写作素材包，复制给你的LLM用）',
+    cardforge: 'G·卡锻造（打包成酒馆角色卡，导入即用）',
+    mask: 'H·掩码护盾（降低NSFW拦截概率）'
+};
+
+const PANEL_CSS = `
+.novel-studio label { display:block; margin-top:8px; font-weight:600; }
+.novel-studio .ns-row { display:flex; gap:10px; flex-wrap:wrap; margin:6px 0; }
+.novel-studio .ns-row > span { flex:1; min-width:110px; }
+.novel-studio textarea, .novel-studio input[type=text], .novel-studio select { width:100%; }
+.novel-studio .ne-buttons { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+.novel-studio .ne-buttons .menu_button { flex:1 1 150px; white-space:normal; text-align:center; }
+.novel-studio .ne-progress { height:8px; background:var(--grey30,#444); border-radius:4px; margin-top:10px; overflow:hidden; }
+.novel-studio .ne-progress-bar { height:100%; width:0%; background:var(--golden,#c8a24a); transition:width .3s; }
+.novel-studio .ne-status { margin-top:6px; font-size:12px; opacity:.85; white-space:pre-wrap; max-height:180px; overflow:auto; }
+.novel-studio .ns-guide { font-size:12px; opacity:.92; white-space:pre-wrap; background:var(--grey30,#333); border-radius:6px; padding:8px; margin-bottom:8px; line-height:1.5; }
+.ns-steps { display:flex; gap:4px; flex-wrap:wrap; margin:8px 0; }
+.ns-step { padding:4px 8px; border:1px solid var(--SmartThemeBorderColor,#666); border-radius:6px; font-size:12px; cursor:pointer; opacity:.55; }
+.ns-step.done { border-color:#2e8b57; color:#7fdca4; opacity:1; }
+.ns-step.run { border-color:#c8a24a; color:#e7c877; opacity:1; }
+.ns-step.stale { border-color:#b06f2e; color:#e2a35f; opacity:1; }
+.ns-step.fail { border-color:#a33; color:#e77; opacity:1; }
+.ns-step.cur { outline:1px solid #e2a35f; opacity:1; }
+.ns-stepdetail { font-size:12px; opacity:.85; white-space:pre-wrap; margin-top:6px; }`;
+
+const GUIDE = `【四步出卡·使用流程】
+① A·解析：上传小说txt → 点"开始解析小说" → 自动提取剧情/角色/场景/玩法
+② B·玩法库 和 C·角色：各点一次"从解析结果导入" → 可手动编辑
+③ E·章节规划：点"开始规划" → 审阅章节卡(可改) → 保存
+④ G·卡锻造：点"锻造角色卡" → 下载JSON → 酒馆导入角色 → 开新聊天发命令写故事
+
+提示：D·变体 和 F·素材包 是进阶功能；顶部状态栏随时下载各步骤产物；
+多个小说=多个工程，在"工程管理"切换；按钮文字竖排说明style.css没生效，本版已内置样式不再依赖它。`;
+
 function artifactFile(stepId) {
     const p = project();
     const A = p.artifacts;
@@ -65,28 +105,32 @@ function renderProjects() {
 }
 
 jQuery(() => {
+    document.head.insertAdjacentHTML('beforeend', `<style>${PANEL_CSS}</style>`);
     const host = document.querySelector('#extensions_settings');
     if (!host) return;
-    let html = '<div class="novel-studio">';
-    html += drawer('📊 工程状态栏', `
+    const statusHTML = `
+        <div class="ns-guide">${GUIDE}</div>
         <div id="sb_steps" class="ns-steps"></div>
         <div id="sb_detail" class="ns-stepdetail"></div>
         <div class="ne-buttons">
             <button id="sb_dlcur" class="menu_button">⬇ 当前步骤文件</button>
-            <button id="sb_dlproj" class="menu_button">⬇ 下载工程</button>
-            <label class="menu_button" style="cursor:pointer">⬆ 导入工程<input id="sb_impproj" type="file" accept=".json" style="display:none"></label>
-        </div>`);
-    html += drawer('📁 工程管理', `
-        <label>当前工程</label>
+            <button id="sb_dlproj" class="menu_button">⬇ 下载整个工程</button>
+            <label class="menu_button" style="cursor:pointer">⬆ 导入工程文件<input id="sb_impproj" type="file" accept=".json" style="display:none"></label>
+        </div>`;
+    const projHTML = `
+        <label>当前工程（一本小说=一个工程）</label>
         <select id="pm_sel" class="text_pole"></select>
         <div class="ne-buttons">
-            <button id="pm_new" class="menu_button">➕ 新建</button>
+            <button id="pm_new" class="menu_button">➕ 新建工程</button>
             <button id="pm_ren" class="menu_button">✏ 重命名</button>
-            <button id="pm_del" class="menu_button">🗑 删除</button>
-        </div>`);
-    MODULES.forEach(m => { html += drawer(m.title, `<div id="ns_${m.id}">${m.html()}</div>`); });
-    html += '</div>';
-    host.insertAdjacentHTML('beforeend', html);
+            <button id="pm_del" class="menu_button">🗑 删除当前工程</button>
+        </div>`;
+    let master = '<div class="novel-studio">';
+    master += drawer('📊 状态栏（进度与产物下载）', statusHTML);
+    master += drawer('📁 工程管理', projHTML);
+    MODULES.forEach(m => { master += drawer(TITLES[m.id] || m.title, `<div id="ns_${m.id}">${m.html()}</div>`); });
+    master += '</div>';
+    host.insertAdjacentHTML('beforeend', drawer('📖 小说工坊（点开使用）', master));
 
     MODULES.forEach(m => {
         try { m.mount(document.getElementById('ns_' + m.id)); }
