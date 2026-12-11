@@ -15,3 +15,17 @@
 .ns-step.fail { border-color:#a33; color:#e77; opacity:1; }
 .ns-step.cur { outline:1px solid #e2a35f; opacity:1; }
 .ns-stepdetail { font-size:12px; opacity:.85; white-space:pre-wrap; margin-top:6px; }
+/* ============ 变体实验室CSS ============ */
+.vlab-btn{background:#7c3aed;color:#fff;border:0;border-radius:6px;padding:2px 8px;margin-left:6px;cursor:pointer;font-size:12px}
+.vmask{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:999}
+.vmodal{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:min(560px,94vw);max-height:88vh;overflow:auto;background:#17181c;color:#e5e7eb;border:1px solid #2c2e34;border-radius:12px;padding:16px;z-index:1000;font-size:13px}
+.vmodal h3{margin:0 0 10px;font-size:15px}
+.vchip{display:inline-block;border:1px solid #4b5563;border-radius:14px;padding:3px 10px;margin:3px;cursor:pointer;user-select:none}
+.vchip.on{background:#7c3aed;border-color:#7c3aed}
+.vfield{margin:10px 0}
+.vfield label{display:block;color:#9ca3af;margin-bottom:4px;font-size:12px}
+.vmodal input[type=text],.vmodal textarea,.vmodal select{width:100%;background:#0f1013;border:1px solid #2c2e34;color:#e5e7eb;border-radius:8px;padding:6px 8px;box-sizing:border-box}
+.vbtn{background:#7c3aed;color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;margin-right:8px}
+.vbtn.gray{background:#374151}
+.vprev{border:1px solid #2c2e34;border-radius:8px;padding:8px;margin:6px 0}
+.vbadge{display:inline-block;background:#374151;border-radius:4px;padding:0 6px;font-size:11px;margin-left:4px}
