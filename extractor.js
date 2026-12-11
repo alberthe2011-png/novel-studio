@@ -1,22 +1,26 @@
-import { project, setStep, save, bus, llm, chunkText, safeJSON, REFUSAL, readSmart } from './core.js';
+import { project, setStep, save, bus, llm, chunkText, safeJSON, REFUSAL, readSmart, downloadJSON } from './core.js';
 import { maskText } from './mask.js';
 
 export const id = 'extractor';
 export const title = 'A·解析（上传小说→自动提取素材）';
 
+// 只有"含拒绝词 且 不含任何JSON结构"才判定为被拒
+// (模型输出的JSON里出现角色台词"对不起"不再误判)
+const isRefusal = (raw) => !!raw && REFUSAL.test(raw) && !/[{\[]/.test(raw);
+
 export function html() {
     return `
-    <div class="ne-status">本步做什么：把小说按块切开，逐块提取【剧情/角色/场景/玩法】，最后合并成素材库。</div>
+    <div class="ne-status">本步做什么：把小说按块切开，逐块提取【剧情/角色/场景/玩法】，最后合并成素材库。被拦截的块会自动降级重试。</div>
     <label>第一步：选择小说文件（txt/md，可多选，自动识别编码）</label>
     <button id="ex_file_btn" class="menu_button" style="width:100%">📂 选择小说文件</button>
     <input id="ex_file" type="file" accept=".txt,.md" multiple style="display:none" />
-    <label>或直接粘贴文本（粘贴后自动载入全文）</label>
+    <label>或直接粘贴文本（与选文件二选一）</label>
     <textarea id="ex_text" class="text_pole textarea_compact" rows="4" placeholder="粘贴小说文本"></textarea>
     <div class="ns-row">
         <span>每块字数<input id="ex_chunk" type="number" min="1500" max="12000" step="500"></span>
         <span>最多块数<input id="ex_max" type="number" min="5" max="200"></span>
     </div>
-    <label>特别要求（可选，优先级最高：填写喜好/禁忌/玩法变更）</label>
+    <label>特别要求（可选，优先级最高：喜好/禁忌/玩法变更）</label>
     <textarea id="ex_req" class="text_pole textarea_compact" rows="5" placeholder="[喜好] 磨蹭过程要写细
 [禁忌] 禁止XX玩法
 [玩法变更] 坐腿上→躺着磨蹭
@@ -28,6 +32,9 @@ export function html() {
     <div class="ne-progress"><div id="ex_bar" class="ne-progress-bar"></div></div>
     <div id="ex_stat" class="ne-status">就绪</div>
     <div id="ex_diag" class="ne-status"></div>
+    <div class="ne-buttons">
+        <button id="ex_dllog" class="menu_button">⬇ 下载解析日志（诊断用）</button>
+    </div>
     <label>📖 全文分页预览（核对全文是否完整载入，不影响解析）</label>
     <div class="ns-row">
         <span>每页字数
@@ -64,12 +71,13 @@ async function run(root) {
     save();
     const chunks = chunkText(text, p.settings.chunkSize).slice(0, p.settings.maxChunks);
     p.artifacts.s2_chunks = [];
+    const rawlog = [];
+    p.artifacts.s2_rawlog = rawlog;
     const stat = { ok: 0, refused: 0, blocked: 0, fail: 0 };
     setStep('S2', 'run', `0/${chunks.length}`);
     running = true; aborted = false;
     root.querySelector('#ex_start').disabled = true;
     root.querySelector('#ex_abort').disabled = false;
-    let firstFailRaw = '';
     for (let i = 0; i < chunks.length; i++) {
         if (aborted) break;
         st(`解析片段 ${i + 1}/${chunks.length}…`);
@@ -77,13 +85,14 @@ async function run(root) {
         if (m.blocked) {
             stat.blocked++;
             p.artifacts.s2_chunks.push({ blocked: true });
+            rawlog.push({ 块: i + 1, 结果: '红线跳过(未成年相关)' });
             st(`片段${i + 1}：含未成年相关内容，按红线跳过`);
             bar(i + 1, chunks.length);
             save();
             continue;
         }
         let raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false));
-        if (REFUSAL.test(raw)) {
+        if (isRefusal(raw)) {
             st(`片段${i + 1}被拦截，自动降级重试…`);
             const m2 = maskText(chunks[i], 'hard', p.mask.customWords);
             raw = await llm(buildChunkPrompt(m2, i + 1, chunks.length, p.meta.name, p.requirements, true));
@@ -96,10 +105,11 @@ async function run(root) {
         }
         if (!j) {
             stat.fail++;
-            if (!firstFailRaw) firstFailRaw = (raw || '(空返回)').slice(0, 800);
-            p.artifacts.s2_chunks.push({ parseFail: true, raw: (raw || '').slice(0, 2000) });
+            rawlog.push({ 块: i + 1, 结果: '解析失败', 原始返回: (raw || '(空返回)').slice(0, 1500) });
+            p.artifacts.s2_chunks.push({ parseFail: true });
         } else {
             stat.ok++;
+            rawlog.push({ 块: i + 1, 结果: '成功', 原始返回: raw.slice(0, 1500) });
             p.artifacts.s2_chunks.push(j);
         }
         save();
@@ -115,11 +125,8 @@ async function run(root) {
     const atomCount = (p.artifacts.s2_ir.atoms_raw || []).length;
     setStep('S2', 'done', `${chunks.length}块｜成功${stat.ok} 失败${stat.fail} 被拒${stat.refused} 跳过${stat.blocked}`);
     bus.emit('extract:done');
-    st(`解析完成！玩法原子 ${atomCount} 个。` +
-        (stat.fail ? `\n⚠ ${stat.fail} 块解析失败，见下方"失败样本"。常见原因：响应长度不足(调到2048+)或通道拦截。` : '') +
-        (atomCount === 0 && stat.ok > 0 ? `\n⚠ 有成功块但原子为0：到H面板把掩码切off再对比解析一次；仍为0就把失败样本发我。` : '') +
-        '\n下一步：B·玩法库 和 C·角色 面板各点一次"从解析结果导入"。');
-    if (firstFailRaw) root.querySelector('#ex_diag').textContent = '【失败样本·诊断用】\n' + firstFailRaw;
+    st(`解析完成！玩法原子 ${atomCount} 个。\n` +
+        (atomCount === 0 ? '⚠ 原子为0：点"⬇ 下载解析日志"，把文件内容发我即可定位。\n' : '下一步：B·玩法库 和 C·角色 面板各点一次"从解析结果导入"。'));
 }
 
 function buildChunkPrompt(m, i, total, book, req, abstract) {
@@ -200,7 +207,7 @@ export function mount(root) {
         save();
         setStep('S1', 'done', `共${joined.length}字`);
         pg = 1; renderPage();
-        st(`✅ 全文 ${joined.length} 字已完整载入（用下方分页预览核对，翻到最后一页看结尾）。可以开始解析了。`);
+        st(`✅ 全文 ${joined.length} 字已完整载入（用下方分页预览核对）。可以开始解析了。`);
     });
     root.querySelector('#ex_text').addEventListener('change', () => {
         const v = root.querySelector('#ex_text').value.trim();
@@ -216,6 +223,9 @@ export function mount(root) {
     });
     root.querySelector('#ex_start').addEventListener('click', () => run(root));
     root.querySelector('#ex_abort').addEventListener('click', () => { aborted = true; });
+    root.querySelector('#ex_dllog').addEventListener('click', () => {
+        downloadJSON(`${p.meta.name}_解析日志.json`, p.artifacts.s2_rawlog || []);
+    });
 
     root.querySelector('#ex_pgprev').addEventListener('click', () => { pg--; renderPage(); });
     root.querySelector('#ex_pgnext').addEventListener('click', () => { pg++; renderPage(); });
