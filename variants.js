@@ -57,7 +57,15 @@ function variants() { const p = project(); p.artifacts.s6_variants ??= []; retur
 function usedList() { const p = project(); p.artifacts.used ??= []; return p.artifacts.used; }
 function getPool() { let out = []; bus.emit('lexicon:pool', { set: v => { out = v || []; } }); return out; }
 function getScenes() { let out = []; bus.emit('extract:ir', { set: v => { out = (v && v.L3) || []; } }); return out.map(s => s.name); }
-function getChars() { let out = []; bus.emit('extract:ir', { set: v => { out = (v && v.L2) || []; } }); return out; }
+function getChars() {
+    let out = [];
+    bus.emit('extract:ir', { set: v => {
+        const IR = v || {};
+        if (Array.isArray(IR.L5)) out = IR.L5;          // 角色(正确层)
+        else if (Array.isArray(IR.L2)) out = IR.L2;     // 兼容旧结构
+        else out = [];
+    } }); return out;
+}
 
 export function html() {
     return `
