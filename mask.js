@@ -1,5 +1,6 @@
 import { ext, project, save, bus, downloadJSON } from './core.js';
 
+
 const DEFAULT_DICT = {
     T1: [
         ['[V]', ['小穴', '蜜穴', '花穴', '淫穴', '湿穴', '骚穴', '阴道', '肉穴', '玉户', '屄']],
