@@ -32,7 +32,7 @@ window.VLabGate = (atom, chapterT) => {
     return (t < lo || t > hi) ? { ok: false, msg: `⚠张力不匹配：章${t} vs ${autoLv(atom)}档(${lo}~${hi})` } : { ok: true };
 };
 
-/* ===== 池子合并拦截：让所有经 bus 取联合池的模块自动看到 🧬 原子 ===== */
+/* ===== 池子合并拦截：所有经 bus 取联合池的模块自动看到 🧬 原子 ===== */
 (function patchBus() {
     if (bus.__vlPatched) return;
     bus.__vlPatched = true;
@@ -61,7 +61,8 @@ function getChars() { let out = []; bus.emit('extract:ir', { set: v => { out = (
 
 export function html() {
     return `
-    <details class="vl-box"><summary>🧬 原子变体实验室（整原子再生：换核心动作，保留心理曲线）</summary>
+    <details class="vl-box">
+        <summary>🧬 原子变体实验室（点开填写：换核心动作，保留心理曲线）</summary>
         <label>基底原子</label>
         <select id="vl_base"></select>
         <label>新核心动作（可多选）</label>
@@ -76,11 +77,11 @@ export function html() {
         <label>自由引导备注</label>
         <textarea id="vl_note" class="text_pole textarea_compact" rows="2" placeholder="例：更温柔一点 / 保留那句羞耻感"></textarea>
         <div class="ne-buttons"><button id="vl_go" class="menu_button">✨ 生成变体原子</button></div>
-        <div id="vl_out" class="ne-status"></div>
-        <div id="vl_prev"></div>
-        <label>已入库变体原子</label>
-        <div id="vl_atoms"></div>
     </details>
+    <div id="vl_out" class="ne-status">（生成状态与预览会显示在这条线下方）</div>
+    <div id="vl_prev"></div>
+    <label>已入库变体原子</label>
+    <div id="vl_atoms"></div>
     <label>变体模式</label>
     <select id="vr_mode">
         <option value="dice">程序掷骰</option>
@@ -183,10 +184,12 @@ ${note || '无'}
 }
 
 async function genAtomVariants(root) {
-    const stv = m => { root.querySelector('#vl_out').textContent = m; };
+  try {
+    const stv = m => { const el = root.querySelector('#vl_out'); if (el) el.textContent = m; else alert('[VLab] ' + m); };
     const prev = root.querySelector('#vl_prev');
+    const box = root.querySelector('.vl-box'); if (box) box.open = true;
     const pool = allAtoms();
-    if (!pool.length) { stv('联合池为空，先在B面板导入玩法原子'); return; }
+    if (!pool.length) { stv('⚠ 联合池为空——先到 B·玩法库 点"从解析结果导入"，或先完成 A·解析'); return; }
     const base = pool.find(a => (a.id || a.name) === root.querySelector('#vl_base').value) || pool[0];
     const selActs = [...root.querySelectorAll('.vchip.on')].map(c => c.dataset.act);
     const custom = root.querySelector('#vl_custom').value.trim();
@@ -197,22 +200,27 @@ async function genAtomVariants(root) {
     const chars = getChars().filter(c => baseName.includes(c.name) || (base.tags || []).some(t => String(t).includes(c.name)));
 
     const btn = root.querySelector('#vl_go');
-    btn.disabled = true; btn.textContent = '生成中…'; stv('LLM再生成中…'); prev.innerHTML = '';
+    btn.disabled = true; btn.textContent = '生成中…'; stv('LLM再生成中…');
+    if (prev) prev.innerHTML = '';
     let raw = '', err = '';
     for (let i = 0; i < 2; i++) {
-        try {
-            raw = await llm(buildAtomPrompt(base, acts, lv, n, chars, scene, note), { label: '🧬变体' });
-            const j = safeJSON(raw);
-            const arr = Array.isArray(j) ? j : (j ? [j] : []);
-            if (!arr.length) throw new Error('未解析到数组');
-            return showVPreview(root, base, arr, acts);
-        } catch (e) {
-            err = e.message;
-            if (REFUSAL.test(raw)) { err = '模型政策级拒绝：' + String(raw).slice(0, 120); break; }
-        }
+      try {
+        raw = await llm(buildAtomPrompt(base, acts, lv, n, chars, scene, note), { label: '🧬变体' });
+        const j = safeJSON(raw);
+        const arr = Array.isArray(j) ? j : (j ? [j] : []);
+        if (!arr.length) throw new Error('未解析到数组');
+        return showVPreview(root, base, arr, acts);
+      } catch (e) {
+        err = e.message;
+        if (REFUSAL.test(raw)) { err = '模型政策级拒绝：' + String(raw).slice(0, 120); break; }
+      }
     }
     btn.disabled = false; btn.textContent = '✨ 生成变体原子';
     stv('生成失败：' + err + '\n——原始返回前300字——\n' + String(raw).slice(0, 300));
+  } catch (e) {
+    alert('[VLab] 点击处理出错: ' + e.message + '\n（把F12控制台的红字截图发我）');
+    console.error('[VLab]', e);
+  }
 }
 
 function showVPreview(root, base, arr, acts) {
@@ -223,7 +231,7 @@ function showVPreview(root, base, arr, acts) {
     prev.innerHTML = '<label>预览（勾选后入库）</label>' + arr.map((v, i) =>
         `<div class="vl-row"><label><input type="checkbox" class="v-keep" data-i="${i}" checked> <b>${String(v.name || '变体' + (i + 1)).slice(0, 30)}</b> <span class="vbadge">${v.intensity || autoLv(v)}</span> 张力${v.tension == null ? '?' : v.tension}</label></div>`
     ).join('') + '<div class="ne-buttons"><button id="vl_commit" class="menu_button">入库所选</button></div>';
-    stv(`已生成 ${arr.length} 个候选`);
+    stv(`已生成 ${arr.length} 个候选，勾选后点入库`);
     prev.querySelector('#vl_commit').addEventListener('click', () => {
         let cnt = 0;
         prev.querySelectorAll('.v-keep').forEach(k => {
@@ -238,7 +246,7 @@ function showVPreview(root, base, arr, acts) {
             atomVariants().push(v); cnt++;
         });
         save(); renderVAtoms(root); mountSync && mountSync();
-        prev.innerHTML = ''; stv(`已入库 ${cnt} 个变体原子（骰子/用户/LLM模式与素材包链路已可用）`);
+        prev.innerHTML = ''; stv(`✅ 已入库 ${cnt} 个变体原子（骰子/用户/LLM模式与素材包链路已可用）`);
     });
 }
 
