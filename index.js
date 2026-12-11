@@ -1,4 +1,4 @@
-import { ext, project, save, bus, drawer, download, downloadJSON, newProject } from './core.js';
+import { ext, project, save, bus, drawer, download, downloadJSON, newProject, llmTest } from './core.js';
 import * as A from './extractor.js';
 import * as B from './lexicon.js';
 import * as C from './characters.js';
@@ -50,7 +50,30 @@ const GUIDE = `【四步出卡·使用流程】
 ④ G·卡锻造：点"锻造角色卡" → 下载JSON → 酒馆导入角色 → 开新聊天发命令写故事
 
 提示：D·变体 和 F·素材包 是进阶功能；顶部状态栏随时下载各步骤产物；
-多个小说=多个工程，在"工程管理"切换；按钮文字竖排说明style.css没生效，本版已内置样式不再依赖它。`;
+多个小说=多个工程，在"工程管理"切换；解析走"🔌 解析通道"的独立API，不受酒馆主连接影响。`;
+
+const API_HTML = `
+    <div class="ne-status">提取/规划/变体提案走这条独立通道，不经过酒馆主连接。已内置：强制流式、关闭思考、45秒静默超时、300秒总超时、失败自动重试一次——挂死的三种可能全部封死。</div>
+    <label>模式</label>
+    <select id="api_mode">
+        <option value="own">独立API（推荐）</option>
+        <option value="st">跟随酒馆主连接（旧方式，仅有超时保护）</option>
+    </select>
+    <div id="api_ownbox">
+        <label>API地址（OpenAI兼容，填到版本号那一级）</label>
+        <input id="api_base" type="text" placeholder="https://open.bigmodel.cn/api/paas/v4">
+        <label>API Key</label>
+        <input id="api_key" type="password" placeholder="填你的智谱Key">
+        <label>模型名</label>
+        <input id="api_model" type="text" placeholder="glm-4.5-flash">
+        <label>提取时思考模式</label>
+        <select id="api_think">
+            <option value="disabled">关闭（推荐，快且稳，杜绝长思考挂流）</option>
+            <option value="enabled">开启（慢，可能长时间只出思考增量）</option>
+        </select>
+        <div class="ne-buttons"><button id="api_test" class="menu_button">🧪 测试通道</button></div>
+        <div id="api_testout" class="ne-status"></div>
+    </div>`;
 
 function artifactFile(stepId) {
     const p = project();
@@ -67,7 +90,6 @@ function artifactFile(stepId) {
         case 'S7': return [`${n}_S7_角色卡.json`, J(A.s7_card)];
     }
     return null;
-
 }
 
 function renderSteps() {
@@ -106,6 +128,33 @@ function renderProjects() {
     sel.innerHTML = Object.keys(ext.projects).map(n => `<option value="${n}" ${n === ext.active ? 'selected' : ''}>${n}</option>`).join('');
 }
 
+function mountApi(root) {
+    root.querySelector('#api_mode').value = ext.api.mode;
+    root.querySelector('#api_base').value = ext.api.base;
+    root.querySelector('#api_key').value = ext.api.key;
+    root.querySelector('#api_model').value = ext.api.model;
+    root.querySelector('#api_think').value = ext.api.think;
+    root.querySelector('#api_ownbox').style.display = ext.api.mode === 'own' ? '' : 'none';
+    root.querySelector('#api_mode').addEventListener('change', (ev) => {
+        ext.api.mode = ev.target.value; save();
+        root.querySelector('#api_ownbox').style.display = ext.api.mode === 'own' ? '' : 'none';
+    });
+    [['#api_base', 'base'], ['#api_key', 'key'], ['#api_model', 'model']].forEach(([sel, k]) => {
+        root.querySelector(sel).addEventListener('change', (ev) => { ext.api[k] = ev.target.value.trim(); save(); });
+    });
+    root.querySelector('#api_think').addEventListener('change', (ev) => { ext.api.think = ev.target.value; save(); });
+    root.querySelector('#api_test').addEventListener('click', async () => {
+        const el = root.querySelector('#api_testout');
+        try {
+            el.textContent = '测试中…';
+            const r = await llmTest();
+            el.textContent = `✅ 通道正常｜首字节 ${r.firstByteMs}ms｜总耗时 ${r.ms}ms｜返回: ${r.out}`;
+        } catch (e) {
+            el.textContent = '❌ ' + e.message;
+        }
+    });
+}
+
 jQuery(() => {
     document.head.insertAdjacentHTML('beforeend', `<style>${PANEL_CSS}</style>`);
     const host = document.querySelector('#extensions_settings');
@@ -129,11 +178,13 @@ jQuery(() => {
         </div>`;
     let master = '<div class="novel-studio">';
     master += drawer('📊 状态栏（进度与产物下载）', statusHTML);
+    master += drawer('🔌 解析通道（独立API·防挂死）', `<div id="ns_api">${API_HTML}</div>`);
     master += drawer('📁 工程管理', projHTML);
     MODULES.forEach(m => { master += drawer(TITLES[m.id] || m.title, `<div id="ns_${m.id}">${m.html()}</div>`); });
     master += '</div>';
     host.insertAdjacentHTML('beforeend', drawer('📖 小说工坊（点开使用）', master));
 
+    mountApi(document.getElementById('ns_api'));
     MODULES.forEach(m => {
         try { m.mount(document.getElementById('ns_' + m.id)); }
         catch (e) { console.error('[NovelStudio] 模块挂载失败:', m.id, e); }
