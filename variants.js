@@ -1,4 +1,4 @@
-import { project, setStep, save, bus, llm, safeJSON } from './core.js';
+import { project, setStep, save, bus, llm, safeJSON, REFUSAL } from './core.js';
 
 export const id = 'variants';
 export const title = 'D·变体工坊';
@@ -17,12 +17,41 @@ const VACTS = ['口交', '手交', '足交', '乳交', '指奸', '后入', '骑�
 const IV = { '轻': [1, 4], '中': [3, 7], '重': [5, 10] };
 const autoLv = a => a.intensity || ((a.tension || 0) >= 7 ? '重' : (a.tension || 0) >= 4 ? '中' : '轻');
 function atomVariants() { const p = project(); p.artifacts.s3_variant_atoms ??= []; return p.artifacts.s3_variant_atoms; }
-function allAtoms() { return [...getPool(), ...atomVariants()]; }
+function allAtoms() {
+    const seen = new Set(); const out = [];
+    for (const a of [...getPool(), ...atomVariants()]) {
+        const k = a.id || a.name;
+        if (k && seen.has(k)) continue;
+        if (k) seen.add(k); out.push(a);
+    }
+    return out;
+}
 let MROOT = null, mountSync = null;
 window.VLabGate = (atom, chapterT) => {
     const [lo, hi] = IV[autoLv(atom)] || [1, 10]; const t = chapterT || 5;
     return (t < lo || t > hi) ? { ok: false, msg: `⚠张力不匹配：章${t} vs ${autoLv(atom)}档(${lo}~${hi})` } : { ok: true };
 };
+
+/* ===== 池子合并拦截：让所有经 bus 取联合池的模块自动看到 🧬 原子 ===== */
+(function patchBus() {
+    if (bus.__vlPatched) return;
+    bus.__vlPatched = true;
+    const _emit = bus.emit;
+    bus.emit = function (ev, data) {
+        if (ev === 'lexicon:pool' && data && typeof data.set === 'function' && !data.__vl) {
+            const orig = data.set;
+            data.__vl = true;
+            data.set = (v) => {
+                orig(v);
+                try {
+                    const extra = atomVariants();
+                    if (extra.length) orig([...(v || []), ...extra]);
+                } catch (e) { console.error('[VLab]', e); }
+            };
+        }
+        return _emit.apply(this, arguments);
+    };
+})();
 
 function variants() { const p = project(); p.artifacts.s6_variants ??= []; return p.artifacts.s6_variants; }
 function usedList() { const p = project(); p.artifacts.used ??= []; return p.artifacts.used; }
@@ -120,7 +149,6 @@ export function mount(root) {
     renderList(root); renderVAtoms(root); syncBoxes();
 }
 
-/* ===== 🧬 生成逻辑 ===== */
 function buildAtomPrompt(base, acts, lv, n, chars, scene, note) {
     const cj = chars.map(c => `- ${c.name}：口吻=${c.speech || ''}；例句=${String(c.quote || '').slice(0, 60)}`).join('\n') || '（无，台词写中性叙述）';
     return `你是情色小说的玩法原子设计师。基于【基底原子】设计${n}个变体原子。
@@ -173,12 +201,15 @@ async function genAtomVariants(root) {
     let raw = '', err = '';
     for (let i = 0; i < 2; i++) {
         try {
-            raw = await llm(buildAtomPrompt(base, acts, lv, n, chars, scene, note));
+            raw = await llm(buildAtomPrompt(base, acts, lv, n, chars, scene, note), { label: '🧬变体' });
             const j = safeJSON(raw);
             const arr = Array.isArray(j) ? j : (j ? [j] : []);
             if (!arr.length) throw new Error('未解析到数组');
             return showVPreview(root, base, arr, acts);
-        } catch (e) { err = e.message; }
+        } catch (e) {
+            err = e.message;
+            if (REFUSAL.test(raw)) { err = '模型政策级拒绝：' + String(raw).slice(0, 120); break; }
+        }
     }
     btn.disabled = false; btn.textContent = '✨ 生成变体原子';
     stv('生成失败：' + err + '\n——原始返回前300字——\n' + String(raw).slice(0, 300));
@@ -207,7 +238,7 @@ function showVPreview(root, base, arr, acts) {
             atomVariants().push(v); cnt++;
         });
         save(); renderVAtoms(root); mountSync && mountSync();
-        prev.innerHTML = ''; stv(`已入库 ${cnt} 个变体原子（骰子/用户模式已可用）`);
+        prev.innerHTML = ''; stv(`已入库 ${cnt} 个变体原子（骰子/用户/LLM模式与素材包链路已可用）`);
     });
 }
 
@@ -243,8 +274,8 @@ function diceCard(root, st) {
 
 function userCard(root, st) {
     const pool = allAtoms();
-    const i = Number(root.querySelector('#vr_uatom').value) || 0;
-    const atom = pool[i] || pool.find(a => (a.id || a.name) === root.querySelector('#vr_uatom').value);
+    const val = root.querySelector('#vr_uatom').value;
+    const atom = pool.find(a => (a.id || a.name) === val) || pool[0];
     if (!atom) { st('联合池为空'); return; }
     const rep = {};
     root.querySelector('#vr_udesc').value.split('\n').forEach(line => {
