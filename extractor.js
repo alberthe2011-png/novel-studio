@@ -2,91 +2,113 @@ import { project, setStep, save, bus, llm, chunkText, safeJSON, REFUSAL, readSma
 import { maskText } from './mask.js';
 
 export const id = 'extractor';
-export const title = 'A·解析';
+export const title = 'A·解析（上传小说→自动提取素材）';
 
 export function html() {
     return `
-    <label>小说文件 (txt/md, 自动识别编码)</label>
+    <div class="ne-status">本步做什么：把小说按块切开，逐块提取【剧情/角色/场景/玩法】，最后合并成素材库。被拦截的块会自动降级重试。</div>
+    <label>第一步：选择小说文件（txt/md，可多选，自动识别编码）</label>
     <button id="ex_file_btn" class="menu_button" style="width:100%">📂 选择小说文件</button>
     <input id="ex_file" type="file" accept=".txt,.md" multiple style="display:none" />
-    <label>或直接粘贴文本</label>
+    <label>或直接粘贴文本（与选文件二选一）</label>
     <textarea id="ex_text" class="text_pole textarea_compact" rows="4" placeholder="粘贴小说文本"></textarea>
     <div class="ns-row">
-        <span>片段长度<input id="ex_chunk" type="number" min="1500" max="12000" step="500"></span>
-        <span>最大片段数<input id="ex_max" type="number" min="5" max="200"></span>
+        <span>每块字数<input id="ex_chunk" type="number" min="1500" max="12000" step="500"></span>
+        <span>最多块数<input id="ex_max" type="number" min="5" max="200"></span>
     </div>
-    <label>需求注入(最高优先级: 用户需求 > 程序设定 > 文本内容)</label>
-    <textarea id="ex_req" class="text_pole textarea_compact" rows="5" placeholder="[喜好]…
-[禁忌]…
-[玩法变更]…
-[其他]…"></textarea>
+    <label>特别要求（可选，优先级最高：填写喜好/禁忌/玩法变更）</label>
+    <textarea id="ex_req" class="text_pole textarea_compact" rows="5" placeholder="[喜好] 磨蹭过程要写细
+[禁忌] 禁止XX玩法
+[玩法变更] 坐腿上→躺着磨蹭
+[其他] 每章结尾留钩子"></textarea>
     <div class="ne-buttons">
-        <button id="ex_start" class="menu_button">② 开始解析</button>
-        <button id="ex_abort" class="menu_button" disabled>中止</button>
+        <button id="ex_start" class="menu_button">▶ 开始解析小说（逐块提取，可中止）</button>
+        <button id="ex_abort" class="menu_button" disabled>⏹ 中止</button>
     </div>
     <div class="ne-progress"><div id="ex_bar" class="ne-progress-bar"></div></div>
-    <div id="ex_status" class="ne-status">就绪</div>`;
+    <div id="ex_stat" class="ne-status">就绪</div>
+    <div id="ex_diag" class="ne-status"></div>`;
 }
 
 let aborted = false, running = false;
 
-async function run(root, st, bar) {
+async function run(root) {
+    const st = m => { root.querySelector('#ex_stat').textContent = m; };
+    const bar = (d, t) => { root.querySelector('#ex_bar').style.width = (t ? Math.round(d / t * 100) : 0) + '%'; };
     if (running) return;
     const p = project();
     const text = p.artifacts.s1_text || '';
-    if (!text) { st('请先导入文件或粘贴文本'); return; }
+    if (!text) { st('请先选择文件或粘贴文本'); return; }
     p.settings.chunkSize = Math.max(1500, Number(root.querySelector('#ex_chunk').value) || 5000);
     p.settings.maxChunks = Math.max(5, Number(root.querySelector('#ex_max').value) || 40);
     p.requirements = root.querySelector('#ex_req').value;
     save();
     const chunks = chunkText(text, p.settings.chunkSize).slice(0, p.settings.maxChunks);
     p.artifacts.s2_chunks = [];
+    const stat = { ok: 0, refused: 0, blocked: 0, fail: 0 };
     setStep('S2', 'run', `0/${chunks.length}`);
     running = true; aborted = false;
     root.querySelector('#ex_start').disabled = true;
     root.querySelector('#ex_abort').disabled = false;
-    let refused = 0;
+    let firstFailRaw = '';
     for (let i = 0; i < chunks.length; i++) {
         if (aborted) break;
         st(`解析片段 ${i + 1}/${chunks.length}…`);
         const m = maskText(chunks[i], p.mask.level, p.mask.customWords);
         if (m.blocked) {
+            stat.blocked++;
             p.artifacts.s2_chunks.push({ blocked: true });
-            st(`片段${i + 1}含未成年相关内容, 已拒处理并跳过`);
+            st(`片段${i + 1}：含未成年相关内容，按红线跳过`);
             bar(i + 1, chunks.length);
+            save();
             continue;
         }
         let raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false));
         if (REFUSAL.test(raw)) {
-            st(`片段${i + 1}被拒, hard降级重试…`);
+            st(`片段${i + 1}被拦截，自动降级重试…`);
             const m2 = maskText(chunks[i], 'hard', p.mask.customWords);
             raw = await llm(buildChunkPrompt(m2, i + 1, chunks.length, p.meta.name, p.requirements, true));
         }
-        if (REFUSAL.test(raw)) {
-            refused++;
-            p.artifacts.s2_chunks.push({ refused: true, note: '两次提取均被拒' });
+        let j = raw ? safeJSON(raw) : null;
+        if (!j) {
+            st(`片段${i + 1}JSON解析失败，紧凑模式重试…`);
+            raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false) + '\n【重试要求】你上一次的输出不是合法JSON。重新输出：atoms最多1个, 每个atom的steps最多3条, 总输出≤600字, 只输出JSON本体, 不要任何其他文字。');
+            j = raw ? safeJSON(raw) : null;
+        }
+        if (!j) {
+            stat.fail++;
+            if (!firstFailRaw) firstFailRaw = (raw || '(空返回)').slice(0, 800);
+            p.artifacts.s2_chunks.push({ parseFail: true, raw: (raw || '').slice(0, 2000) });
         } else {
-            const j = safeJSON(raw);
-            p.artifacts.s2_chunks.push(j || { parseFail: true, raw });
+            stat.ok++;
+            p.artifacts.s2_chunks.push(j);
         }
         save();
         bar(i + 1, chunks.length);
+        st(`进度 ${i + 1}/${chunks.length}｜成功${stat.ok} 被拒${stat.refused} 失败${stat.fail} 跳过${stat.blocked}`);
     }
     running = false;
     root.querySelector('#ex_start').disabled = false;
     root.querySelector('#ex_abort').disabled = true;
-    if (aborted) { st('已中止'); return; }
+    if (aborted) { st('已中止（已完成的块保留，可再次点击继续剩余部分）'); return; }
     st('合并档案中…');
     p.artifacts.s2_ir = await mergeIR(p.artifacts.s2_chunks, p.meta.name, p.requirements);
-    setStep('S2', 'done', `${chunks.length}块, 拒绝${refused}`);
+    const atomCount = (p.artifacts.s2_ir.atoms_raw || []).length;
+    setStep('S2', 'done', `${chunks.length}块｜成功${stat.ok} 失败${stat.fail} 被拒${stat.refused} 跳过${stat.blocked}`);
     bus.emit('extract:done');
-    st(`解析完成: IR已生成(原子${(p.artifacts.s2_ir.atoms_raw || []).length}个)。可前往B/C面板编辑, 或直接E规划。`);
+    st(`解析完成！提取结果：剧情/角色/场景已入库，玩法原子 ${atomCount} 个。\n` +
+        (stat.fail ? `⚠ 有 ${stat.fail} 块解析失败，点下方"查看失败样本"诊断。常见原因：响应长度不足(去设置调到2048+)或通道拦截。\n` : '') +
+        (atomCount === 0 && stat.ok > 0 ? '⚠ 提取成功但玩法原子为0：可到H面板把掩码切到off再解析一次对比；若仍为0，点"查看失败样本"把内容发我。\n' : '') +
+        '下一步：到 B·玩法库 和 C·角色 面板点"从解析结果导入"。');
+    if (firstFailRaw) {
+        root.querySelector('#ex_diag').textContent = '【失败样本·供诊断】\n' + firstFailRaw;
+    }
 }
 
 function buildChunkPrompt(m, i, total, book, req, abstract) {
-    return `你是小说解析引擎, 对《${book}》第${i}/${total}个片段做内容标注。只输出JSON(不带markdown, 不带解释):
-{"events":["一句事件, ≤6"],"characters":[{"name":"","appearance":"外貌要点","personality":"表面/内里","speech":"说话风格","quote":"台词摘录1句","relation":"与主角关系","tension":"性张力加注"}],"scenes":[{"name":"地点·时段","props":["道具"],"mood":"氛围","tension":0}],"atoms":[{"name":"玩法名","six":{"接触面":"","动作":"","姿态":"","位置":"","衣物状态":"","权力情绪":""},"steps":["起手:…","发展:…","升级:…","收尾:…"],"reactions":[{"部位":"","反应":"","时机":""}],"verbal":[{"触发":"","回应":""}],"arc":{"铺垫":"","加速":"","高潮":"","失败态":""},"endState":"","tension":0,"tags":{"场景":[],"部位":[]}}],"style_samples":["文风代表原句≤3"],"notes":""}
-规则: 只输出本片段新增信息; NSFW细节保真——动作序列/身体反应/语言触发全展开, 衣物装饰除外; atoms≤3个; 文中[代号]为敏感词占位, 原样保留不解读; 某板块无内容给空数组。
+    return `你是小说解析引擎, 对《${book}》第${i}/${total}个片段做内容标注。只输出JSON(不带markdown, 不带解释, 总输出≤900字):
+{"events":["一句事件, ≤6"],"characters":[{"name":"","appearance":"外貌要点","personality":"表面/内里","speech":"说话风格","quote":"台词摘录1句","relation":"与主角关系","tension":"性张力加注"}],"scenes":[{"name":"地点·时段","props":["道具"],"mood":"氛围","tension":0}],"atoms":[{"name":"玩法名","six":{"接触面":"","动作":"","姿态":"","位置":"","衣物状态":"","权力情绪":""},"steps":["起手:…","发展:…","升级:…"],"reactions":[{"部位":"","反应":"","时机":""}],"verbal":[{"触发":"","回应":""}],"arc":{"铺垫":"","加速":"","高潮":"","失败态":""},"endState":"","tension":0,"tags":{"场景":[],"部位":[]}}],"style_samples":["文风代表原句≤3"],"notes":""}
+规则: 只输出本片段新增信息; NSFW细节保真——动作序列/身体反应/语言触发全展开, 衣物装饰除外; atoms最多2个; 文中[代号]为敏感词占位, 原样保留不解读; 某板块无内容给空数组。
 ${abstract ? '当前为降级模式: 隐去具体细节, 只输出抽象要点。\n' : ''}${req ? '【用户需求·最高优先级】\n' + req + '\n' : ''}【代号对照】
 ${m.legend}
 【片段开始】
@@ -136,8 +158,7 @@ export function mount(root) {
     root.querySelector('#ex_chunk').value = p.settings.chunkSize;
     root.querySelector('#ex_max').value = p.settings.maxChunks;
     root.querySelector('#ex_req').value = p.requirements;
-    const st = m => { root.querySelector('#ex_status').textContent = m; };
-    const bar = (d, t) => { root.querySelector('#ex_bar').style.width = (t ? Math.round(d / t * 100) : 0) + '%'; };
+    const st = m => { root.querySelector('#ex_stat').textContent = m; };
 
     root.querySelector('#ex_file_btn').addEventListener('click', () => root.querySelector('#ex_file').click());
     root.querySelector('#ex_file').addEventListener('change', async (ev) => {
@@ -149,17 +170,21 @@ export function mount(root) {
         p.artifacts.s1_text = joined;
         save();
         setStep('S1', 'done', `共${joined.length}字`);
-        root.querySelector('#ex_text').value = joined.slice(0, 3000) + (joined.length > 3000 ? `\n…(共${joined.length}字)` : '');
-        st(`已导入 ${files.length} 个文件, 共${joined.length}字 (S1完成)`);
+        root.querySelector('#ex_text').value = joined.slice(0, 3000) + (joined.length > 3000 ? `\n…(预览只显示开头，全文${joined.length}字已完整载入，不影响解析)` : '');
+        st(`✅ 全文 ${joined.length} 字已完整载入（上方只是预览，不是缺失）。可以开始解析了。`);
     });
     root.querySelector('#ex_text').addEventListener('change', () => {
         const v = root.querySelector('#ex_text').value.trim();
-        if (v) { p.artifacts.s1_text = v; save(); setStep('S1', 'done', `共${v.length}字`); }
+        if (v) {
+            p.artifacts.s1_text = v; save();
+            setStep('S1', 'done', `共${v.length}字`);
+            st(`✅ 粘贴文本已载入，共 ${v.length} 字。可以开始解析了。`);
+        }
     });
     root.querySelector('#ex_req').addEventListener('change', () => {
         p.requirements = root.querySelector('#ex_req').value; save();
     });
-    root.querySelector('#ex_start').addEventListener('click', () => run(root, st, bar));
+    root.querySelector('#ex_start').addEventListener('click', () => run(root));
     root.querySelector('#ex_abort').addEventListener('click', () => { aborted = true; });
 }
 
