@@ -26,6 +26,8 @@ const DEFAULT_DICT = {
         ['[O]', ['高潮']],
         ['[SX]', ['做爱']]
     ],
+    RS: [],
+    US: [],
     ANCHOR: [['少女', '年轻女子'], ['女孩', '年轻女子'], ['小姑娘', '年轻女子'], ['女学生', '年轻女学生(成年)']]
 };
 
@@ -43,8 +45,8 @@ export function maskText(text, level = 'soft', custom = []) {
     const add = (code, words) => (words || []).forEach(w => pairs.push([w, code]));
     d.T1.forEach(([c, ws]) => add(c, ws));
     if (level === 'hard') d.T2.forEach(([c, ws]) => add(c, ws));
-    d.RS.forEach(([c, ws]) => add(c, ws));
-    d.US.forEach(([c, ws]) => add(c, ws));
+    (d.RS || []).forEach(([c, ws]) => add(c, ws));
+    (d.US || []).forEach(([c, ws]) => add(c, ws));
     (custom || []).forEach(line => {
         const parts = String(line).split('|').map(s => s.trim());
         if (parts[0]) pairs.push([parts[0], parts[1] || '[X]']);
