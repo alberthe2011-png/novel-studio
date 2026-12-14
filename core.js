@@ -3,13 +3,41 @@ import { generateQuietPrompt, saveSettingsDebounced } from '../../../../script.j
 
 export const MODULE = 'novel_studio';
 
+function defaultSlots() {
+    return [0, 1, 2].map(i => ({
+        name: 'API' + (i + 1),
+        base: i === 0 ? 'https://open.bigmodel.cn/api/paas/v4' : '',
+        key: '',
+        model: i === 0 ? 'glm-4.5-flash' : '',
+        think: 'disabled',
+        models: []
+    }));
+}
+
 export const ext = (extension_settings[MODULE] ??= {
     active: '',
     projects: {},
     settings: { chunkSize: 5000, maxChunks: 40, chapterCap: 12, sceneWords: 1200, chapterWords: 2000 },
-    template: ''
+    template: '',
+    apiMode: 'own',
+    apiSlot: 0,
+    slots: defaultSlots()
 });
-ext.api ??= { mode: 'own', base: 'https://open.bigmodel.cn/api/paas/v4', key: '', model: 'glm-4.5-flash', think: 'disabled' };
+// 旧版迁移：单API配置 → 槽位0（Key不丢失）
+if (!ext.slots) ext.slots = defaultSlots();
+if (ext.api && !ext.apiMigrated) {
+    if (ext.api.base) {
+        ext.slots[0].base = ext.api.base;
+        ext.slots[0].key = ext.api.key || '';
+        ext.slots[0].model = ext.api.model || ext.slots[0].model;
+        ext.slots[0].think = ext.api.think || 'disabled';
+        ext.slots[0].name = '旧配置';
+    }
+    ext.apiMode = ext.api.mode || 'own';
+    ext.apiMigrated = true;
+    delete ext.api;
+}
+if (!ext.slots[ext.apiSlot || 0]) ext.apiSlot = 0;
 
 export const bus = {
     map: {},
@@ -65,10 +93,30 @@ export function staleAfter(id) {
     bus.emit('steps:changed');
 }
 
-// ---- 独立解析通道: 自实现流式客户端 ----
+// ---- 独立解析通道 ----
+export function activeSlot() {
+    return ext.slots[ext.apiSlot || 0] || ext.slots[0];
+}
+
+export async function fetchModels() {
+    const cfg = activeSlot();
+    if (!cfg.base) throw new Error('当前槽位未填API地址');
+    if (!cfg.key) throw new Error('当前槽位未填API Key');
+    const res = await fetch(cfg.base.replace(/\/+$/, '') + '/models', {
+        headers: { 'Authorization': 'Bearer ' + cfg.key }
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status + '（接口不支持模型列表时请手动填写）');
+    const d = await res.json();
+    const ids = (d.data || d.models || []).map(m => m.id || m.name).filter(Boolean);
+    if (!ids.length) throw new Error('接口未返回模型列表');
+    cfg.models = ids;
+    save();
+    return ids;
+}
+
 async function chatStream(prompt, opts = {}) {
-    const cfg = ext.api;
-    if (!cfg.key) throw new Error('解析通道未配置API Key：请到「🔌 解析通道」面板填写');
+    const cfg = activeSlot();
+    if (!cfg.key) throw new Error('当前槽位未配置API Key：请到「🔌 解析通道」填写');
     const ctrl = new AbortController();
     let lastByte = Date.now();
     const t0 = Date.now();
@@ -151,7 +199,7 @@ function withTimeout(promise, ms, label) {
 }
 
 export async function llm(prompt, opts = {}) {
-    if (ext.api.mode === 'st') {
+    if (ext.apiMode === 'st') {
         return await withTimeout(generateQuietPrompt(prompt, false, true), 300000, '酒馆主连接');
     }
     let lastErr = null;
