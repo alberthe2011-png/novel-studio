@@ -1,6 +1,7 @@
 import { project, save, bus, llm, safeJSON, REFUSAL, download } from './core.js';
 import { maskText, unmaskText, dict, LEGEND } from './mask.js';
 
+
 export const id = 'inject2';
 export const title = 'I2·多点注入（打标+总纲+方案+逐点织入）';
 
