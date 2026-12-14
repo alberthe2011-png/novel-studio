@@ -8,9 +8,10 @@ import * as F from './packets.js';
 import * as G from './cardforge.js';
 import * as H from './mask.js';
 import * as I from './injector.js';
+import * as J from './inject2.js';
 
 
-const MODULES = [A, B, C, D, I, E, F, G, H];
+const MODULES = [A, B, C, D, I, J, E, F, G, H];
 const ORDER = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const NAMES = { S1: '①导入解码', S2: '②解析', S3: '③玩法库', S4: '④角色语感', S5: '⑤章节规划', S6: '⑥变体', S7: '⑦卡锻造' };
 
@@ -20,6 +21,7 @@ const TITLES = {
     characters: 'C·角色·语感（人物设定与状态卡）',
     variants: 'D·变体工坊（玩法自动演变，如坐→躺）',
     injector: 'I·剧情注入（往NSFW场景织入新行为）',
+    inject2: 'I2·多点注入（多处打标+总纲+方案+逐点织入）',
     planner: 'E·章节规划（自动挑出性张力最高的片段编排成章）',
     packets: 'F·素材包（生成写作素材包，复制给你的LLM用）',
     cardforge: 'G·卡锻造（打包成酒馆角色卡，导入即用）',
@@ -53,6 +55,7 @@ const GUIDE = `【四步出卡·使用流程】
 ④ G·卡锻造：点"锻造角色卡" → 下载JSON → 酒馆导入角色 → 开新聊天发命令写故事
 
 提示：D·变体 和 F·素材包 是进阶功能；顶部状态栏随时下载各步骤产物；
+进阶织入：I·剧情注入(单片段改写) 和 I2·多点注入(原文多处打标签, 按总纲逐点织入NSFW内容)；
 多个小说=多个工程，在"工程管理"切换；解析走"🔌 解析通道"的独立API，不受酒馆主连接影响。`;
 
 const API_HTML = `
