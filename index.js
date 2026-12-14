@@ -1,4 +1,4 @@
-import { ext, project, save, bus, drawer, download, downloadJSON, newProject, llmTest, fetchModels } from './core.js';
+import { ext, project, save, bus, drawer, download, downloadJSON, newProject, llmTest } from './core.js';
 import * as A from './extractor.js';
 import * as B from './lexicon.js';
 import * as C from './characters.js';
@@ -7,8 +7,10 @@ import * as E from './planner.js';
 import * as F from './packets.js';
 import * as G from './cardforge.js';
 import * as H from './mask.js';
+import * as I from './injector.js';
 
-const MODULES = [A, B, C, D, E, F, G, H];
+
+const MODULES = [A, B, C, D, I, E, F, G, H];
 const ORDER = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const NAMES = { S1: '①导入解码', S2: '②解析', S3: '③玩法库', S4: '④角色语感', S5: '⑤章节规划', S6: '⑥变体', S7: '⑦卡锻造' };
 
@@ -17,6 +19,7 @@ const TITLES = {
     lexicon: 'B·玩法库（互动玩法集合，可手动编辑）',
     characters: 'C·角色·语感（人物设定与状态卡）',
     variants: 'D·变体工坊（玩法自动演变，如坐→躺）',
+    injector: 'I·剧情注入（往NSFW场景织入新行为）',
     planner: 'E·章节规划（自动挑出性张力最高的片段编排成章）',
     packets: 'F·素材包（生成写作素材包，复制给你的LLM用）',
     cardforge: 'G·卡锻造（打包成酒馆角色卡，导入即用）',
@@ -50,41 +53,30 @@ const GUIDE = `【四步出卡·使用流程】
 ④ G·卡锻造：点"锻造角色卡" → 下载JSON → 酒馆导入角色 → 开新聊天发命令写故事
 
 提示：D·变体 和 F·素材包 是进阶功能；顶部状态栏随时下载各步骤产物；
-多个小说=多个工程，在"工程管理"切换；
-解析走"🔌 解析通道"：三个独立API槽位随时切换，模型列表可自动拉取，不受酒馆主连接影响。`;
+多个小说=多个工程，在"工程管理"切换；解析走"🔌 解析通道"的独立API，不受酒馆主连接影响。`;
 
 const API_HTML = `
-    <div class="ne-status">三个独立API槽位，随时切换；"拉取模型列表"走接口的 /models，拉不到就手动填模型名。</div>
-    <label>生成走哪条通道</label>
+    <div class="ne-status">提取/规划/变体提案走这条独立通道，不经过酒馆主连接。已内置：强制流式、关闭思考、45秒静默超时、300秒总超时、失败自动重试一次——挂死的三种可能全部封死。</div>
+    <label>模式</label>
     <select id="api_mode">
-        <option value="own">独立API（当前槽位）</option>
-        <option value="st">跟随酒馆主连接</option>
+        <option value="own">独立API（推荐）</option>
+        <option value="st">跟随酒馆主连接（旧方式，仅有超时保护）</option>
     </select>
-    <label>槽位切换（当前配置自动保存）</label>
-    <div class="ne-buttons" id="api_tabs">
-        <button class="menu_button ns-step" data-slot="0">API 1</button>
-        <button class="menu_button ns-step" data-slot="1">API 2</button>
-        <button class="menu_button ns-step" data-slot="2">API 3</button>
-    </div>
-    <label>槽位备注名</label>
-    <input id="api_name" type="text">
-    <label>API地址（OpenAI兼容，填到版本号那级）</label>
-    <input id="api_base" type="text" placeholder="https://open.bigmodel.cn/api/paas/v4">
-    <label>API Key</label>
-    <input id="api_key" type="password">
-    <label>模型（可拉取列表后下拉选择，或手动输入）</label>
-    <input id="api_model" type="text" list="api_models_dl">
-    <datalist id="api_models_dl"></datalist>
-    <label>思考模式（提取建议关闭）</label>
-    <select id="api_think">
-        <option value="disabled">关闭（快且稳）</option>
-        <option value="enabled">开启</option>
-    </select>
-    <div class="ne-buttons">
-        <button id="api_fetch" class="menu_button">🔄 拉取模型列表</button>
-        <button id="api_test" class="menu_button">🧪 测试通道</button>
-    </div>
-    <div id="api_testout" class="ne-status"></div>`;
+    <div id="api_ownbox">
+        <label>API地址（OpenAI兼容，填到版本号那一级）</label>
+        <input id="api_base" type="text" placeholder="https://open.bigmodel.cn/api/paas/v4">
+        <label>API Key</label>
+        <input id="api_key" type="password" placeholder="填你的智谱Key">
+        <label>模型名</label>
+        <input id="api_model" type="text" placeholder="glm-4.5-flash">
+        <label>提取时思考模式</label>
+        <select id="api_think">
+            <option value="disabled">关闭（推荐，快且稳，杜绝长思考挂流）</option>
+            <option value="enabled">开启（慢，可能长时间只出思考增量）</option>
+        </select>
+        <div class="ne-buttons"><button id="api_test" class="menu_button">🧪 测试通道</button></div>
+        <div id="api_testout" class="ne-status"></div>
+    </div>`;
 
 function artifactFile(stepId) {
     const p = project();
@@ -140,63 +132,26 @@ function renderProjects() {
 }
 
 function mountApi(root) {
-    const slot = () => ext.slots[ext.apiSlot || 0];
-    function fillForm() {
-        const s = slot();
-        root.querySelector('#api_name').value = s.name || '';
-        root.querySelector('#api_base').value = s.base || '';
-        root.querySelector('#api_key').value = s.key || '';
-        root.querySelector('#api_model').value = s.model || '';
-        root.querySelector('#api_think').value = s.think || 'disabled';
-        root.querySelector('#api_models_dl').innerHTML = (s.models || []).map(m => `<option value="${m}">`).join('');
-        root.querySelector('#api_mode').value = ext.apiMode;
-        root.querySelectorAll('#api_tabs .ns-step').forEach(b => {
-            b.classList.toggle('cur', Number(b.dataset.slot) === (ext.apiSlot || 0));
-        });
-    }
-    function saveForm() {
-        const s = slot();
-        s.name = root.querySelector('#api_name').value.trim() || s.name;
-        s.base = root.querySelector('#api_base').value.trim();
-        s.key = root.querySelector('#api_key').value.trim();
-        s.model = root.querySelector('#api_model').value.trim();
-        s.think = root.querySelector('#api_think').value;
-        save();
-    }
-    fillForm();
-    root.querySelectorAll('#api_tabs [data-slot]').forEach(b => b.addEventListener('click', () => {
-        saveForm();
-        ext.apiSlot = Number(b.dataset.slot);
-        save(); fillForm();
-    }));
-    [['#api_name', 'name'], ['#api_base', 'base'], ['#api_key', 'key'], ['#api_model', 'model']].forEach(([sel, k]) => {
-        root.querySelector(sel).addEventListener('change', (ev) => { slot()[k] = ev.target.value.trim(); save(); });
-    });
-    root.querySelector('#api_think').addEventListener('change', (ev) => { slot().think = ev.target.value; save(); });
+    root.querySelector('#api_mode').value = ext.api.mode;
+    root.querySelector('#api_base').value = ext.api.base;
+    root.querySelector('#api_key').value = ext.api.key;
+    root.querySelector('#api_model').value = ext.api.model;
+    root.querySelector('#api_think').value = ext.api.think;
+    root.querySelector('#api_ownbox').style.display = ext.api.mode === 'own' ? '' : 'none';
     root.querySelector('#api_mode').addEventListener('change', (ev) => {
-        ext.apiMode = ev.target.value; save();
-        root.querySelector('#api_ownbox') && (root.querySelector('#api_ownbox').style.display = ext.apiMode === 'own' ? '' : 'none');
+        ext.api.mode = ev.target.value; save();
+        root.querySelector('#api_ownbox').style.display = ext.api.mode === 'own' ? '' : 'none';
     });
-    root.querySelector('#api_fetch').addEventListener('click', async () => {
-        const el = root.querySelector('#api_testout');
-        try {
-            saveForm();
-            el.textContent = '拉取模型列表中…';
-            const ids = await fetchModels();
-            slot().models = ids;
-            root.querySelector('#api_models_dl').innerHTML = ids.map(m => `<option value="${m}">`).join('');
-            el.textContent = `✅ 拉取到 ${ids.length} 个模型，模型输入框下拉可选`;
-        } catch (e) {
-            el.textContent = '❌ ' + e.message;
-        }
+    [['#api_base', 'base'], ['#api_key', 'key'], ['#api_model', 'model']].forEach(([sel, k]) => {
+        root.querySelector(sel).addEventListener('change', (ev) => { ext.api[k] = ev.target.value.trim(); save(); });
     });
+    root.querySelector('#api_think').addEventListener('change', (ev) => { ext.api.think = ev.target.value; save(); });
     root.querySelector('#api_test').addEventListener('click', async () => {
         const el = root.querySelector('#api_testout');
         try {
-            saveForm();
             el.textContent = '测试中…';
             const r = await llmTest();
-            el.textContent = `✅ 通道正常｜槽位[${slot().name}]｜模型 ${slot().model}｜首字节 ${r.firstByteMs}ms｜总耗时 ${r.ms}ms｜返回: ${r.out}`;
+            el.textContent = `✅ 通道正常｜首字节 ${r.firstByteMs}ms｜总耗时 ${r.ms}ms｜返回: ${r.out}`;
         } catch (e) {
             el.textContent = '❌ ' + e.message;
         }
@@ -226,7 +181,7 @@ jQuery(() => {
         </div>`;
     let master = '<div class="novel-studio">';
     master += drawer('📊 状态栏（进度与产物下载）', statusHTML);
-    master += drawer('🔌 解析通道（三槽位·独立API·防挂死）', `<div id="ns_api">${API_HTML}</div>`);
+    master += drawer('🔌 解析通道（独立API·防挂死）', `<div id="ns_api">${API_HTML}</div>`);
     master += drawer('📁 工程管理', projHTML);
     MODULES.forEach(m => { master += drawer(TITLES[m.id] || m.title, `<div id="ns_${m.id}">${m.html()}</div>`); });
     master += '</div>';
