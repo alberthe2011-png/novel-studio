@@ -1,31 +1,40 @@
-/* I4·方案工作台·一级壳
- * 职责: 三方案槽数据/页面框架/翻页/自动保存/撤销/子模块动态加载与容错
- * 二级子程序: i4_edit.js(编辑侧) i4_gen.js(生成侧), 与本文件同目录, 由壳动态加载
+/* I4·方案工作台·主程序(框架)
+ * 职责: 三方案槽数据唯一持有者 / 五通道实现 / 模块装载器 / 翻页 / 自动保存 / 活动栏
+ * 子模块: i4m_source / i4m_tagger / i4m_parse / i4m_map / i4m_editor / i4m_write / i4m_draft / i4m_result
  * 校验锚点: 本文件最后一行是 bus.on('llm:progress', ...) 块的收尾 "});"
  */
 import { project, save, bus } from './core.js';
-import { dict } from './mask.js';
-
 
 export const id = 'inject4';
 export const title = 'I4·方案工作台（三方案·密度打标·范围分批·版本管理）';
 
-const MAX_TAGS_HARD = 200;
-const MAX_TAGS_SOFT = 120;
 const WORD_MAX = 5000;
 const WORD_MIN = 50;
 const OUT_BUDGET = 6500;
 const WIN_MAX = 5000;
 const ECHO_THRESHOLD = 0.35;
 const ADJ_GAP = 10;
-const UNDO_MAX = 10;
+const MAX_TAGS_HARD = 200;
+const MAX_TAGS_SOFT = 120;
+const POINTS_RENDER_MAX = 120;
 
 let MROOT = null;
 let MODE = 'txt';
-let saveTimer = null;
-let edApi = null, genApi = null;
-const subErr = { '编辑': '', '生成': '' };
+let srcTimer = null;
 const RUNSTATE = { running: new Set(), waiting: [], curbatch: {}, abort: new Set() };
+const renderers = {};
+const subs = {};
+const MODS = [
+    { name: '源文本', file: './i4m_source.js' },
+    { name: '打标器', file: './i4m_tagger.js' },
+    { name: '解析', file: './i4m_parse.js' },
+    { name: '点图', file: './i4m_map.js' },
+    { name: '编辑面板', file: './i4m_editor.js' },
+    { name: '写入引擎', file: './i4m_write.js' },
+    { name: '成稿', file: './i4m_draft.js' },
+    { name: '结果', file: './i4m_result.js' }
+];
+const modState = {};
 
 function mkSlot(idx) {
     return {
@@ -63,16 +72,8 @@ function cfg() {
 function curSlot() { const c = cfg(); return c.slots[c.cur]; }
 
 function esc(x) { return String(x || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-function autoSave(root) {
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-        save();
-        const el = document.querySelector('#i4_saved');
-        if (el) el.textContent = '💾 已自动保存 ' + new Date().toLocaleTimeString();
-    }, 500);
-}
 
-/* ---- 共享纯函数(壳持有, 子模块经 ctx 使用) ---- */
+/* ---- 共享纯函数(框架持有, 子模块经通道使用) ---- */
 const TAG_RE = /(?:<<|《《|\[\[|【|〔|〖)\s*注入\s*(\d{1,3})\s*(?:[|｜:：]([^>\]】》〕〗\n]*))?\s*(?:>>|》》|\]\]|】|〕|〗)/g;
 const QUOTE_PAIRS = [['「', '」'], ['『', '』'], ['“', '”'], ['‘', '’']];
 
@@ -177,38 +178,95 @@ function isDone(s, seq) {
     return !!(r && r.status === 'ok' && (r.text.length > 0 || r.merged));
 }
 function okCount(s) { let n = 0; s.tags.forEach(t => { if (isDone(s, t.seq)) n++; }); return n; }
-function allCodes() {
-    const d = dict();
-    return [...d.T1.map(x => x[0]), ...d.T2.map(x => x[0]), ...(d.RS || []).map(x => x[0]), ...(d.US || []).map(x => x[0])];
-}
 
-/* ---- UI helpers ---- */
-function stat(root, m) { root.querySelector('#i4_stat').textContent = m; }
-function setBar(root, ratio) { root.querySelector('#i4_bar').style.width = Math.round(Math.min(1, Math.max(0, ratio)) * 100) + '%'; }
-function report(root, m) { stat(root, m); const el = root.querySelector('#i4_report'); if (el) el.textContent = m; }
-function pushUndo(root) {
-    const c = cfg(); const s = c.slots[c.cur];
-    UNDO[c.cur].push({
-        sourceText: s.sourceText, tags: s.tags, lastParse: s.lastParse,
-        results: { ...s.results }, assembled: s.assembled
+/* ---- 五通道实现 ---- */
+function 反馈(text) {
+    const inl = document.querySelector('#i4_inline');
+    if (inl) inl.textContent = text;
+    const st = document.querySelector('#i4_stat');
+    if (st) st.textContent = text;
+}
+const errLog = [];
+function 报错(模块名, 动作, 异常) {
+    const msg = `[${模块名}·${动作}] ${String((异常 && 异常.message) || 异常)}`;
+    const inl = document.querySelector('#i4_inline');
+    if (inl) inl.textContent = '❌ ' + msg;
+    const rp = document.querySelector('#i4_report');
+    if (rp) rp.textContent = msg;
+    errLog.push(msg); if (errLog.length > 5) errLog.shift();
+    const ez = document.querySelector('#i4_errors');
+    if (ez) ez.textContent = errLog.join('\n');
+    console.error('[I4]', msg, 异常 || '');
+}
+function 写槽(提交) {
+    try {
+        const c = cfg(); const old = c.slots[c.cur];
+        const bad = [];
+        if (提交.sourceText !== undefined && typeof 提交.sourceText !== 'string') bad.push('sourceText应为字符串');
+        if (提交.tags !== undefined && !Array.isArray(提交.tags)) bad.push('tags应为数组');
+        if (提交.results !== undefined && (typeof 提交.results !== 'object' || 提交.results === null)) bad.push('results应为对象');
+        if (bad.length) throw new Error(bad.join('；'));
+        const ns = {};
+        Object.keys(old).forEach(k => { ns[k] = 提交[k] !== undefined ? 提交[k] : old[k]; });
+        if (提交.params) ns.params = { ...old.params, ...提交.params };
+        if (提交.tagger) ns.tagger = { ...old.tagger, ...提交.tagger };
+        rebuildAssembled(ns);
+        c.slots[c.cur] = ns;
+        save();
+        const sv = document.querySelector('#i4_saved');
+        if (sv) sv.textContent = '💾 已自动保存 ' + new Date().toLocaleTimeString();
+        发布('槽已变更', { fields: Object.keys(提交) });
+        刷新('全部');
+        return { ok: true };
+    } catch (e) {
+        报错('框架·写槽', '校验', e);
+        return { ok: false, error: String((e && e.message) || e) };
+    }
+}
+function 刷新(区域) {
+    const areas = 区域 === '全部' ? Object.keys(renderers) : [区域];
+    const errs = [];
+    areas.forEach(a => {
+        try { if (renderers[a]) renderers[a](MROOT); }
+        catch (e) { errs.push(`${a}: ${String((e && e.message) || e)}`); }
     });
-    if (UNDO[c.cur].length > UNDO_MAX) UNDO[c.cur].shift();
+    renderStrip();
+    if (errs.length) 报错('框架·刷新', 区域, new Error(errs.join('；')));
 }
-function undoSlot(root) {
-    const c = cfg(); const idx = c.cur; const s = c.slots[idx];
-    const snap = UNDO[idx].pop();
-    if (!snap) { stat(root, '↩ 没有可撤销的操作'); return; }
-    Object.assign(s, snap);
-    save(); renderAll(root);
-    stat(root, '↩ 已撤销一步');
+function 订阅(事件, fn) { (subs[事件] ??= []).push(fn); }
+function 发布(事件, 数据) {
+    (subs[事件] || []).forEach(fn => {
+        try { fn(数据); } catch (e) { 报错('事件·' + 事件, '订阅者', e); }
+    });
 }
+function 请求(事件, 数据) {
+    const hs = subs[事件] || [];
+    if (!hs.length) return { ok: false, error: '无订阅者' };
+    try { return { ok: true, result: hs[0](数据) }; }
+    catch (e) { 报错('事件·' + 事件, '请求', e); return { ok: false, error: String((e && e.message) || e) }; }
+}
+function 注册渲染(区域, fn) { renderers[区域] = fn; }
+
+/* ---- 通道(子模块唯一可见对象) ---- */
+const 通道 = {
+    读槽: () => curSlot(),
+    写槽, 刷新, 反馈, 报错, 发布, 请求, 订阅, 注册渲染,
+    取根: () => MROOT,
+    取S1文本: () => project().artifacts.s1_text || '',
+    取工程名: () => project().meta.name,
+    运行状态: RUNSTATE,
+    常量: { WORD_MIN, WORD_MAX, OUT_BUDGET, WIN_MAX, ECHO_THRESHOLD, ADJ_GAP, MAX_TAGS_HARD, MAX_TAGS_SOFT, POINTS_RENDER_MAX }
+};
+
+/* ---- 主程序渲染与接线 ---- */
 function renderStrip() {
     const c = cfg();
     const el = document.querySelector('#i4_strip');
     if (!el) return;
-    const subs = [];
-    subs.push(subErr['编辑'] ? `<span class="i4-strip-item err">❌编辑: ${esc(subErr['编辑']).slice(0, 50)}</span>` : `<span class="i4-strip-item">编辑✅</span>`);
-    subs.push(subErr['生成'] ? `<span class="i4-strip-item err">❌生成: ${esc(subErr['生成']).slice(0, 50)}</span>` : `<span class="i4-strip-item">生成✅</span>`);
+    const mods = MODS.map(m => {
+        const st = modState[m.name] || {};
+        return st.err ? `<span class="i4-strip-item err" title="${esc(st.err)}">❌${m.name}</span>` : `<span class="i4-strip-item">${m.name}✅</span>`;
+    }).join('');
     const slots = c.slots.map((s, i) => {
         let st;
         if (RUNSTATE.running.has(i)) st = `⏳ ${RUNSTATE.curbatch[i] || '运行中'}`;
@@ -217,28 +275,17 @@ function renderStrip() {
         const failN = Object.values(s.results).filter(r => r.status === 'failed').length;
         return `<span class="i4-strip-item${RUNSTATE.running.has(i) ? ' run' : ''}">${esc(s.name)}: ${st}${failN ? `(败${failN})` : ''}</span>`;
     }).join('');
-    el.innerHTML = subs.join('') + slots;
+    el.innerHTML = mods + slots;
     const go = document.querySelector('#i4_go');
     if (go) {
         const run = RUNSTATE.running.has(c.cur);
-        go.disabled = run || !genApi;
+        go.disabled = run;
         if (run) { if (!go.dataset.txt) go.dataset.txt = go.textContent; go.textContent = '⏳ 成稿中…'; }
         else if (go.dataset.txt) { go.textContent = go.dataset.txt; delete go.dataset.txt; }
     }
     const ab = document.querySelector('#i4_abort');
     if (ab) ab.disabled = !RUNSTATE.running.has(c.cur);
 }
-
-/* ---- 子模块共享上下文 ---- */
-const ctx = {
-    project, save, bus, cfg, curSlot,
-    esc, parseTags, tagString, tagWords, noteText, normalizeTags, inDialogue,
-    validateTags, tailSentences, shingleSet, dupRatio, findSeg, verifyExtract,
-    rebuildAssembled, isDone, okCount, allCodes, dict,
-    stat, setBar, report, autoSave, pushUndo, undoSlot, renderAll, renderStrip,
-    getMode: () => MODE, mkSlot, RUNSTATE,
-    C: { WORD_MIN, WORD_MAX, OUT_BUDGET, WIN_MAX, ECHO_THRESHOLD, ADJ_GAP }
-};
 
 function renderAll(root) {
     const c = cfg(); const s = curSlot();
@@ -266,53 +313,11 @@ function renderAll(root) {
     root.querySelector('#i4_skip').checked = s.params.skipDone !== false;
     root.querySelector('#i4_src').style.display = MODE === 'txt' ? '' : 'none';
     root.querySelector('#i4_map').style.display = MODE === 'map' ? '' : 'none';
-    const safe = (f) => { try { f(root); } catch (e) { console.error('[I4 render]', e); } };
-    if (edApi) { safe(() => edApi.renderMap(root)); safe(() => edApi.renderPoints(root)); safe(() => edApi.renderDensity(root)); safe(() => edApi.rerenderEditorPanel(root)); }
-    if (genApi) { safe(() => genApi.renderPreview(root)); safe(() => genApi.renderBatches(root)); safe(() => genApi.renderVersions(root)); safe(() => genApi.renderOut(root)); }
+    刷新('全部');
     renderStrip();
 }
 
-function doParse(root) {
-    const s = curSlot();
-    s.sourceText = root.querySelector('#i4_src').value;
-    const tags = parseTags(s.sourceText);
-    const v = validateTags(s.sourceText, tags);
-    if (v.hard.length) { save(); renderAll(root); stat(root, '❌ ' + v.hard.join('；')); return; }
-    const prevCount = s.tags.length;
-    s.tags = tags; s.lastParse = s.sourceText;
-    if (prevCount && prevCount !== tags.length) { s.results = {}; s.assembled = ''; }
-    s.range = { from: 1, to: tags.length };
-    save(); renderAll(root);
-    stat(root, `✅ 解析到${tags.length}个注入点${v.warns.length ? '｜⚠ 警告见点表' : ''}。写总要求 → 选范围 → 成稿`);
-}
-
-/* ================= CSS ================= */
-const CSS4 = `.i4-strip{display:flex;gap:4px;flex-wrap:wrap;font-size:11px;margin-bottom:4px}
-.i4-strip-item{border:1px solid var(--SmartThemeBorderColor,#444);border-radius:6px;padding:1px 6px}
-.i4-strip-item.run{border-color:#c8a24a;color:#e7c877}
-.i4-strip-item.err{border-color:#a33;color:#e77}
-.i4-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}
-.i4-row>*{flex:0 0 auto}
-.i4-num{width:64px}
-.i4-sel{max-width:180px}
-.i4-btn{padding:5px 10px}
-.i4-btn.primary{flex:1 1 auto;text-align:center}
-.i4-pagetitle{font-weight:700;cursor:pointer;min-width:120px}
-.i4-chip{display:inline-block;background:#3b2f63;color:#dcd6ff;border:1px solid #6b5ba8;border-radius:10px;padding:0 8px;margin:1px 2px;cursor:pointer;font-size:12px;user-select:none;-webkit-user-select:none}
-.i4-chip.empty{background:#2a2d33;color:#9aa0a8;border-color:#3a3f47}
-.i4-chip.on{background:#5b4bb0;color:#fff}
-.i4-chip.delsel{background:#8a2b2b;color:#ffd6d6;border-color:#c76a6a}
-.i4-map{max-height:320px;overflow:auto;border:1px solid #2c2e34;border-radius:6px;padding:8px;line-height:2;font-size:13px}
-.i4-delbar{background:#4a1f1f;border:1px solid #a33;border-radius:6px;padding:4px 8px;margin-bottom:6px;font-size:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.i4-edpanel{border:1px solid #6b5ba8;border-radius:8px;padding:10px;margin-top:8px;background:#1d1a2b}
-.i4-edpanel label{display:block;margin-top:6px;font-weight:600;font-size:12px}
-.i4-edhead{display:flex;justify-content:space-between;align-items:center;font-weight:700}
-details.i4-sec{border:1px solid #2c2e34;border-radius:8px;padding:6px 10px;margin-top:8px}
-details.i4-sec summary{cursor:pointer;font-weight:700}
-.i4-boxed{border:1px solid #2c2e34;border-radius:8px;padding:6px 10px;margin-top:8px}`;
-
-/* ================= 面板 ================= */
-export function html() {
+function html() {
     return `
   <div id="i4_strip" class="i4-strip"></div>
   <div class="i4-row">
@@ -324,7 +329,8 @@ export function html() {
     <select id="i4_conc" class="i4-sel"><option value="0">不限</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
   </div>
   <div id="i4_saved" style="font-size:11px;opacity:.7;text-align:right"></div>
-  <div class="ne-status">每页一个独立方案, 三页可同时运行; 点说明=该点最高指令(与总要求同级)。全部输入自动保存。点图: 单击编辑·长按删除; 文本: 点标签内也可编辑。</div>
+  <div id="i4_inline" class="ne-status" style="color:#e7c877"></div>
+  <div class="ne-status">主程序=框架+数据+通道; 功能全部是可独立替换的子模块; 任何异常都会显示在错误区, 不再静默。点图: 单击编辑·长按删除; 文本: 点标签内也可编辑。</div>
 
   <details class="i4-sec" open>
     <summary>① 源文本与标签</summary>
@@ -364,8 +370,8 @@ export function html() {
     <div id="i4_density" class="ne-status"></div>
   </details>
 
-  <details class="i4-sec">
-    <summary>③ 点表（✕删点·结果平移保留）</summary>
+  <details class="i4-sec" open>
+    <summary>③ 解析与点表（行点击编辑·✕删点·结果平移保留）</summary>
     <div class="i4-row">
       <button id="i4_parse" class="menu_button i4-btn">🔍解析标签</button>
       <span>过滤</span><select id="i4_filter" class="i4-sel"><option value="all">全部</option><option value="nonote">未写说明</option><option value="undone">未生成</option><option value="done">已生成</option><option value="warn">有警告</option></select>
@@ -402,6 +408,7 @@ export function html() {
     <div class="ne-progress"><div id="i4_bar" class="ne-progress-bar"></div></div>
     <div id="i4_stat" class="ne-status">就绪</div>
     <div id="i4_report" class="ne-status"></div>
+    <div id="i4_errors" class="ne-status" style="color:#e77"></div>
   </div>
 
   <details class="i4-sec">
@@ -427,33 +434,31 @@ export function html() {
   </div>`;
 }
 
-/* ================= 装载 ================= */
 export function mount(root) {
     MROOT = root;
     document.head.insertAdjacentHTML('beforeend', `<style>${CSS4}</style>`);
     const c = cfg();
     root.querySelector('#i4_conc').value = String(c.settings.maxConc || 0);
     wireShell(root);
-    wireEdit(root);
-    wireGen(root);
     renderAll(root);
     loadSubs(root);
 }
 
-async function loadSubs(root) {
-    try {
-        const m = await import('./i4_edit.js');
-        edApi = m.init(ctx);
-        subErr['编辑'] = '';
-    } catch (e) { subErr['编辑'] = String((e && e.message) || e); console.error('[I4] i4_edit.js 加载失败', e); }
-    renderStrip();
-    try {
-        const m = await import('./i4_gen.js');
-        genApi = m.init(ctx);
-        subErr['生成'] = '';
-    } catch (e) { subErr['生成'] = String((e && e.message) || e); console.error('[I4] i4_gen.js 加载失败', e); }
-    renderStrip();
-    renderAll(root);
+async function loadSubs() {
+    for (const m of MODS) {
+        try {
+            const mod = await import(m.file);
+            mod.init(通道);
+            modState[m.name] = { ok: true };
+        } catch (e) {
+            modState[m.name] = { ok: false, err: String((e && e.message) || e) };
+            console.error('[I4] ' + m.file + ' 加载失败', e);
+        }
+        renderStrip();
+    }
+    renderAll(MROOT);
+    const bad = MODS.filter(m => modState[m.name] && modState[m.name].err);
+    反馈(bad.length ? `⚠ ${bad.length}个子模块加载失败: ${bad.map(m => m.name).join('、')}（详情见错误区, 其余功能不受影响）` : '✅ 全部子模块加载完成');
 }
 
 function wireShell(root) {
@@ -465,105 +470,61 @@ function wireShell(root) {
         const n = prompt('方案名称:', s.name);
         if (n) { s.name = n.trim() || s.name; save(); renderAll(root); renderStrip(); }
     });
-    root.querySelector('#i4_src').addEventListener('input', () => { curSlot().sourceText = root.querySelector('#i4_src').value; autoSave(root); });
+    let srcTimer = null;
+    root.querySelector('#i4_src').addEventListener('input', () => {
+        if (srcTimer) clearTimeout(srcTimer);
+        srcTimer = setTimeout(() => { 写槽({ sourceText: root.querySelector('#i4_src').value }); }, 500);
+    });
     root.querySelector('#i4_src').addEventListener('click', () => {
-        if (MODE !== 'txt' || !edApi) return;
+        if (MODE !== 'txt') return;
         const s = curSlot(); if (!s.tags.length) return;
         const ta = root.querySelector('#i4_src');
         const pos = ta.selectionStart ?? -1;
         if (pos < 0) return;
         const t = s.tags.find(x => pos >= x.pos - 3 && pos <= x.pos + x.len + 3);
-        if (t) edApi.openEditor(root, t.seq);
+        if (t) 发布('编辑请求', { seq: t.seq });
     });
     root.querySelector('#i4_req').addEventListener('input', () => { curSlot().req = root.querySelector('#i4_req').value; autoSave(root); });
     root.querySelector('#i4_rn').addEventListener('input', () => { curSlot().rangeNote = root.querySelector('#i4_rn').value; autoSave(root); });
-    root.querySelector('#i4_from').addEventListener('change', (ev) => { curSlot().range.from = Math.max(1, Number(ev.target.value) || 1); save(); if (genApi) genApi.renderPreview(root); });
-    root.querySelector('#i4_to').addEventListener('change', (ev) => { curSlot().range.to = Number(ev.target.value) || curSlot().tags.length; save(); if (genApi) genApi.renderPreview(root); });
-    root.querySelector('#i4_skip').addEventListener('change', (ev) => { curSlot().params.skipDone = ev.target.checked; save(); if (genApi) genApi.renderPreview(root); });
-    root.querySelector('#i4_batch').addEventListener('change', (ev) => { curSlot().params.batch = Number(ev.target.value); save(); if (genApi) genApi.renderPreview(root); });
+    root.querySelector('#i4_from').addEventListener('change', (ev) => { curSlot().range.from = Math.max(1, Number(ev.target.value) || 1); save(); if (genReady()) genApi.renderPreview(root); });
+    root.querySelector('#i4_to').addEventListener('change', (ev) => { curSlot().range.to = Number(ev.target.value) || curSlot().tags.length; save(); if (genReady()) genApi.renderPreview(root); });
+    root.querySelector('#i4_skip').addEventListener('change', (ev) => { curSlot().params.skipDone = ev.target.checked; save(); if (genReady()) genApi.renderPreview(root); });
+    root.querySelector('#i4_batch').addEventListener('change', (ev) => { curSlot().params.batch = Number(ev.target.value); save(); if (genReady()) genApi.renderPreview(root); });
     root.querySelector('#i4_gen').addEventListener('change', (ev) => { curSlot().params.genMode = ev.target.value; save(); });
     root.querySelector('#i4_atoms').addEventListener('change', (ev) => { curSlot().params.atomsRef = ev.target.checked; save(); });
     root.querySelector('#i4_all').addEventListener('click', () => {
         const s = curSlot();
         root.querySelector('#i4_from').value = 1; root.querySelector('#i4_to').value = s.tags.length;
-        s.range = { from: 1, to: s.tags.length }; save(); if (genApi) genApi.renderPreview(root);
+        s.range = { from: 1, to: s.tags.length }; save(); if (genReady()) genApi.renderPreview(root);
     });
     root.querySelector('#i4_undone').addEventListener('click', () => {
         const s = curSlot();
         root.querySelector('#i4_from').value = 1; root.querySelector('#i4_to').value = s.tags.length;
         root.querySelector('#i4_skip').checked = true; s.params.skipDone = true;
-        s.range = { from: 1, to: s.tags.length }; save(); if (genApi) genApi.renderPreview(root);
-        stat(root, '✅ 已设为全部范围+跳过已完成');
+        s.range = { from: 1, to: s.tags.length }; save(); if (genReady()) genApi.renderPreview(root);
+        反馈('✅ 已设为全部范围+跳过已完成');
     });
-    root.querySelector('#i4_parse').addEventListener('click', () => doParse(root));
-    root.querySelector('#i4_undo').addEventListener('click', () => undoSlot(root));
-}
-
-function wireEdit(root) {
-    const E = () => edApi;
-    root.querySelector('#i4_load').addEventListener('click', () => { if (E()) E().loadS1(root); });
-    root.querySelector('#i4_file').addEventListener('change', (ev) => { if (E()) E().loadFile(root, ev); });
-    root.querySelector('#i4_ins').addEventListener('click', () => { if (E()) E().insertTag(root); });
-    root.querySelector('#i4_delcaret').addEventListener('click', () => { if (E()) E().deleteTagCaret(root); });
-    root.querySelector('#i4_norm').addEventListener('click', () => { if (E()) E().normalizeRun(root); });
-    root.querySelector('#i4_m_txt').addEventListener('click', () => { MODE = 'txt'; renderAll(root); });
-    root.querySelector('#i4_m_map').addEventListener('click', () => {
-        const s = curSlot();
-        if (s.sourceText !== s.lastParse) stat(root, '⚠ 文本有改动未解析, 点图按上次解析显示; 建议先「解析标签」');
-        MODE = 'map'; renderAll(root);
-    });
-    root.querySelector('#i4_strategy').addEventListener('change', (ev) => { curSlot().tagger.strategy = ev.target.value; save(); });
-    root.querySelector('#i4_count').addEventListener('change', (ev) => { curSlot().tagger.count = Math.max(1, Math.min(200, Number(ev.target.value) || 10)); save(); });
-    root.querySelector('#i4_spacing').addEventListener('change', (ev) => { curSlot().tagger.spacing = Number(ev.target.value) || 0; save(); });
-    root.querySelector('#i4_bonus').addEventListener('change', (ev) => {
-        const v = ev.target.value; const bc = root.querySelector('#i4_bonus_c');
-        if (v === 'custom') { bc.style.display = ''; curSlot().tagger.bonus = Math.min(500, Math.max(0, Number(bc.value) || 0)); }
-        else { bc.style.display = 'none'; curSlot().tagger.bonus = Number(v) || 0; }
-        save();
-    });
-    root.querySelector('#i4_bonus_c').addEventListener('change', (ev) => { curSlot().tagger.bonus = Math.min(500, Math.max(0, Number(ev.target.value) || 0)); save(); });
-    root.querySelector('#i4_window').addEventListener('change', (ev) => {
-        const v = ev.target.value; const wc = root.querySelector('#i4_window_c');
-        if (v === 'custom') { wc.style.display = ''; curSlot().tagger.window = Math.min(5000, Math.max(100, Number(wc.value) || 500)); }
-        else { wc.style.display = 'none'; curSlot().tagger.window = Number(v) || 500; }
-        save(); if (E()) E().renderDensity(root);
-    });
-    root.querySelector('#i4_window_c').addEventListener('change', (ev) => { curSlot().tagger.window = Math.min(5000, Math.max(100, Number(ev.target.value) || 500)); save(); if (E()) E().renderDensity(root); });
-    root.querySelector('#i4_pw').addEventListener('change', (ev) => {
-        const v = ev.target.value; const pc = root.querySelector('#i4_pw_c');
-        if (v === 'custom') { pc.style.display = ''; curSlot().params.defWords = Math.min(5000, Math.max(50, Number(pc.value) || 300)); }
-        else { pc.style.display = 'none'; curSlot().params.defWords = Number(v) || 300; }
-        save(); if (E()) E().renderPoints(root); if (genApi) genApi.renderPreview(root);
-    });
-    root.querySelector('#i4_pw_c').addEventListener('change', (ev) => { curSlot().params.defWords = Math.min(5000, Math.max(50, Number(ev.target.value) || 300)); save(); if (E()) E().renderPoints(root); if (genApi) genApi.renderPreview(root); });
-    root.querySelector('#i4_tag').addEventListener('click', () => { if (E()) E().autoTagRun(root); });
-    root.querySelector('#i4_filter').addEventListener('change', () => { if (E()) E().renderPoints(root); });
-    root.querySelector('#i4_jump').addEventListener('change', () => { if (E()) E().renderPoints(root); });
-}
-
-function wireGen(root) {
-    const G = () => genApi;
-    root.querySelector('#i4_go').addEventListener('click', () => {
-        if (!G()) { stat(root, '❌ 生成子模块未加载: ' + (subErr['生成'] || '未知错误')); return; }
-        G().submitCurrent(root);
-    });
-    root.querySelector('#i4_abort').addEventListener('click', () => { if (G()) G().abort(root); });
-    root.querySelector('#i4_view').addEventListener('change', () => { if (G()) G().renderOut(root); });
+    root.querySelector('#i4_parse').addEventListener('click', () => { const r = 请求('解析请求', {}); if (!r.ok) 反馈('❌ 解析: ' + (r.error || '')); });
+    root.querySelector('#i4_undo').addEventListener('click', () => { const r = 请求('撤销请求', {}); if (!r.ok) 反馈('↩ ' + (r.error || '没有可撤销的操作')); });
+    root.querySelector('#i4_go').addEventListener('click', () => { const r = 请求('成稿请求', {}); if (!r.ok && r.error) 反馈('❌ 成稿: ' + r.error); });
+    root.querySelector('#i4_abort').addEventListener('click', () => 发布('中止请求', {}));
+    root.querySelector('#i4_view').addEventListener('change', () => 刷新('全文'));
     root.querySelector('#i4_copy').addEventListener('click', async () => {
         await navigator.clipboard.writeText(root.querySelector('#i4_out').value);
-        stat(root, '✅ 已复制');
+        反馈('✅ 已复制');
     });
-    root.querySelector('#i4_dl_txt').addEventListener('click', () => { if (G()) G().exportTxt(root); });
-    root.querySelector('#i4_dl_exps').addEventListener('click', () => { if (G()) G().exportExps(root); });
-    root.querySelector('#i4_dl_json').addEventListener('click', () => { if (G()) G().exportJSON(root); });
-    root.querySelector('#i4_clear').addEventListener('click', () => { if (G()) G().clearSlot(root); });
+    root.querySelector('#i4_dl_txt').addEventListener('click', () => 发布('导出请求', { kind: 'txt' }));
+    root.querySelector('#i4_dl_exps').addEventListener('click', () => 发布('导出请求', { kind: 'exps' }));
+    root.querySelector('#i4_dl_json').addEventListener('click', () => 发布('导出请求', { kind: 'json' }));
+    root.querySelector('#i4_clear').addEventListener('click', () => {
+        if (RUNSTATE.running.has(cfg().cur)) { 反馈('⏳ 本方案运行中, 请先中止'); return; }
+        if (!confirm(`清空方案「${curSlot().name}」的全部内容?（版本槽一并清空, 可先导出备份）`)) return;
+        c2reset();
+        renderAll(root);
+        反馈('🧹 已清空本方案');
+    });
+    function genReady() { return !!genApi; }
 }
+function c2reset() { const c = cfg(); c.slots[c.cur] = mkSlot(c.cur); }
 
-bus.on('llm:progress', (d) => {
-    const c = cfg();
-    RUNSTATE.running.forEach(idx => {
-        if (c.cur !== idx) return;
-        const el = document.querySelector('#i4_stat');
-        if (el) el.textContent = d.text;
-    });
-});
+bus.on('llm:progress', (d) => { 反馈(d.text); });
