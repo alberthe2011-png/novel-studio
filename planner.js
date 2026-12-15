@@ -56,7 +56,10 @@ export function mount(root) {
         if (!ir.L1 && !ir.L3 && !(ir.atoms_raw || []).length) { st('请先完成A解析'); return; }
         st('热点扫描与规划中…');
         setStep('S5', 'run', '规划中');
-        const raw = await llm(buildPrompt(p, ir, pool, chars));
+        /* 【修复】llm 调用加异常保护: 接口失败时报错并置S5为fail, 不再永久卡在"规划中" */
+        let raw;
+        try { raw = await llm(buildPrompt(p, ir, pool, chars)); }
+        catch (e) { setStep('S5', 'fail', '规划失败'); st('❌ 规划失败: ' + e.message + '（可重试）'); return; }
         let arr = safeJSON(raw);
         if (arr && !Array.isArray(arr) && Array.isArray(arr.chapters)) arr = arr.chapters;
         if (!Array.isArray(arr) || !arr.length) { st('规划输出解析失败, 重试或调整需求注入'); return; }
