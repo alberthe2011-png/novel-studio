@@ -150,9 +150,38 @@ function withTimeout(promise, ms, label) {
     ]).finally(() => clearTimeout(t));
 }
 
+/* ===== 批次1·H8: 主API('st')守卫 =====
+ * 新版酒馆的 generateQuietPrompt 已改为对象参数签名;
+ * 旧式位置传参在新版上会静默丢失指令(quietPrompt=undefined, 模型收到无指令请求)。
+ * 这里按函数源码探测签名并适配; 同时传 noContext 剥离聊天历史, 让批次提示独立执行
+ * (旧版本不支持该键时会被忽略, 无副作用)。 */
+let gqpStyle = null;
+function detectGqpStyle() {
+    if (gqpStyle) return gqpStyle;
+    try {
+        const src = generateQuietPrompt.toString();
+        const head = src.slice(0, src.indexOf(')'));
+        gqpStyle = (head.includes('{') && /quiet/i.test(head)) ? 'object' : 'positional';
+    } catch (e) { gqpStyle = 'positional'; }
+    return gqpStyle;
+}
+function generateQuietPromptSafe(prompt) {
+    if (detectGqpStyle() === 'object') {
+        return generateQuietPrompt({ quietPrompt: prompt, quietToLoud: false, skipWIAN: true, noContext: true });
+    }
+    return generateQuietPrompt(prompt, false, true);
+}
+export function channelInfo() {
+    return {
+        mode: ext.api.mode,
+        style: ext.api.mode === 'st' ? detectGqpStyle() : '-',
+        model: ext.api.mode === 'st' ? '(跟随酒馆预设)' : (ext.api.model || '')
+    };
+}
+
 export async function llm(prompt, opts = {}) {
     if (ext.api.mode === 'st') {
-        return await withTimeout(generateQuietPrompt(prompt, false, true), 300000, '酒馆主连接');
+        return await withTimeout(generateQuietPromptSafe(prompt), 300000, '酒馆主连接');
     }
     let lastErr = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -278,6 +307,16 @@ export function safeJSON(text) {
 }
 
 export const REFUSAL = /无法|不能协助|不能处理|抱歉|对不起|违反.{0,6}(政策|规定)|I can'?t|cannot (assist|help|comply)|against (my|the) policy/i;
+
+/* ===== 批次1·H1: 正文安全拦截判定 =====
+ * 词表是为"短拒绝文本"设计的; 旧式判定对长正文跑词表,
+ * "无法/抱歉/对不起"这类小说高频词会把合格输出整段丢弃。
+ * 新规则: 词表命中 且 输出很短(不足以容纳任何批次改写) 才判拦截。 */
+export function isRefusalLike(raw) {
+    const t = String(raw || '').trim();
+    if (!t || t.length > 120) return false;
+    return REFUSAL.test(t);
+}
 
 export function drawer(title, inner) {
     return `<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>${title}</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content">${inner}</div></div>`;
