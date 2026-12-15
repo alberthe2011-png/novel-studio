@@ -4,6 +4,7 @@
  * 校验锚点: 本文件最后一行是 bus.on('llm:progress', ...) 块的收尾 "});"
  */
 import { project, save, bus } from './core.js';
+import { dict } from './mask.js';
 
 export const id = 'inject4';
 export const title = 'I4·方案工作台（三方案·密度打标·范围分批·版本管理）';
@@ -179,7 +180,6 @@ function allCodes() {
     const d = dict();
     return [...d.T1.map(x => x[0]), ...d.T2.map(x => x[0]), ...(d.RS || []).map(x => x[0]), ...(d.US || []).map(x => x[0])];
 }
-function dict() { return null; }
 
 /* ---- UI helpers ---- */
 function stat(root, m) { root.querySelector('#i4_stat').textContent = m; }
@@ -240,8 +240,8 @@ const ctx = {
 };
 
 function renderAll(root) {
-    const s = curSlot();
-    root.querySelector('#i4_page').textContent = `方案 ${c2Cur() + 1}/3 · ${s.name}`;
+    const c = cfg(); const s = curSlot();
+    root.querySelector('#i4_page').textContent = `方案 ${c.cur + 1}/3 · ${s.name}`;
     root.querySelector('#i4_src').value = s.sourceText || '';
     root.querySelector('#i4_req').value = s.req || '';
     root.querySelector('#i4_rn').value = s.rangeNote || '';
@@ -270,7 +270,6 @@ function renderAll(root) {
     if (genApi) { safe(() => genApi.renderPreview(root)); safe(() => genApi.renderBatches(root)); safe(() => genApi.renderVersions(root)); safe(() => genApi.renderOut(root)); }
     renderStrip();
 }
-function c2Cur() { return cfg().cur; }
 
 function doParse(root) {
     const s = curSlot();
@@ -434,6 +433,8 @@ export function mount(root) {
     const c = cfg();
     root.querySelector('#i4_conc').value = String(c.settings.maxConc || 0);
     wireShell(root);
+    wireEdit(root);
+    wireGen(root);
     renderAll(root);
     loadSubs(root);
 }
