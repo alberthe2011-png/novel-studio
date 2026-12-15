@@ -19,9 +19,33 @@ const MAX_TAGS_HARD = 200;
 const MAX_TAGS_SOFT = 120;
 const POINTS_RENDER_MAX = 120;
 
+/* 【修复】CSS4 此前未定义 → mount 阶段 ReferenceError(被上层吞掉), I4 按钮全部不接线 */
+const CSS4 = `
+.i4-strip{display:flex;gap:6px;flex-wrap:wrap;font-size:12px;margin:4px 0}
+.i4-strip-item{border:1px solid var(--SmartThemeBorderColor,#666);border-radius:6px;padding:2px 6px}
+.i4-strip-item.run{border-color:#c8a24a;color:#e7c877}
+.i4-strip-item.err{border-color:#a33;color:#e77}
+.i4-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0}
+.i4-btn{white-space:nowrap}
+.i4-btn.primary{background:#7c3aed;border-color:#7c3aed;color:#fff}
+.i4-num{width:70px}
+.i4-sel{max-width:180px}
+.i4-pagetitle{font-weight:700;padding:0 8px}
+.i4-sec{border:1px solid var(--SmartThemeBorderColor,#666);border-radius:8px;padding:6px 8px;margin:8px 0}
+.i4-sec summary{cursor:pointer;font-weight:600}
+.i4-boxed{border:1px dashed var(--SmartThemeBorderColor,#666);border-radius:8px;padding:6px 8px;margin:8px 0}
+.i4-boxed textarea{width:100%}
+.i4-map{line-height:1.9;font-size:13px;max-height:320px;overflow:auto;white-space:pre-wrap;border:1px solid var(--grey30,#444);border-radius:6px;padding:6px}
+.i4-chip{display:inline-block;border:1px solid var(--SmartThemeBorderColor,#666);border-radius:10px;padding:1px 8px;margin:2px;cursor:pointer;font-size:12px}
+.i4-chip.empty{opacity:.55;border-style:dashed}
+.i4-chip.on{background:#7c3aed;border-color:#7c3aed;color:#fff}
+.i4-chip.delsel{background:#a33;border-color:#a33;color:#fff}
+.i4-delbar{background:#3a2020;border:1px solid #a33;border-radius:6px;padding:4px 8px;margin-bottom:4px}
+.i4-edhead{display:flex;justify-content:space-between;align-items:center}
+`;
+
 let MROOT = null;
 let MODE = 'txt';
-let srcTimer = null;
 const RUNSTATE = { running: new Set(), waiting: [], curbatch: {}, abort: new Set() };
 const renderers = {};
 const subs = {};
@@ -71,6 +95,12 @@ function cfg() {
     return c;
 }
 function curSlot() { const c = cfg(); return c.slots[c.cur]; }
+/* 【修复·主因】取槽 此前未定义 → 顶层 const 通道 = {…取槽,…} 在模块求值时直接 ReferenceError。
+ * inject4 被 index.js 静态导入, 一炸全炸, 整个工坊从酒馆里消失 */
+function 取槽(idx) {
+    const c = cfg();
+    return c.slots[Math.max(0, Math.min(c.slots.length - 1, Number(idx) || 0))];
+}
 
 function esc(x) { return String(x || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
@@ -254,6 +284,17 @@ function 请求(事件, 数据) {
 }
 function 注册渲染(区域, fn) { renderers[区域] = fn; }
 
+/* 【修复】autoSave 此前未定义 → 总要求/区间补充每敲一个字抛一次 ReferenceError */
+let autoSaveTimer = null;
+function autoSave() {
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+        save();
+        const sv = document.querySelector('#i4_saved');
+        if (sv) sv.textContent = '💾 已自动保存 ' + new Date().toLocaleTimeString();
+    }, 400);
+}
+
 /* ---- 通道(子模块唯一可见对象) ---- */
 const 通道 = {
     读槽: () => curSlot(),
@@ -330,7 +371,8 @@ function renderAll(root) {
 }
 
 /* ================= 面板 ================= */
-function html() {
+/* 【修复】html 此前没有 export → index.js 调 m.html() 抛 TypeError(无保护), 同样导致全盘不显示 */
+export function html() {
     return `
   <div id="i4_strip" class="i4-strip"></div>
   <div class="i4-row">
@@ -455,7 +497,7 @@ export function mount(root) {
     root.querySelector('#i4_conc').value = String(c.settings.maxConc || 0);
     wireShell(root);
     renderAll(root);
-    loadSubs(root);
+    loadSubs();
 }
 
 async function loadSubs() {
