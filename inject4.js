@@ -1,9 +1,10 @@
 /* I4·方案工作台·主程序(框架)
  * 职责: 三方案槽数据唯一持有者 / 五通道实现 / 模块装载器 / 翻页 / 自动保存 / 活动栏
  * 子模块: i4m_source / i4m_tagger / i4m_parse / i4m_map / i4m_editor / i4m_write / i4m_draft / i4m_result
+ * 批次1: 通道状态行(H8) / 错误区时间戳与清空(#25) / 计划作废(#14)
  * 校验锚点: 本文件最后一行是 bus.on('llm:progress', ...) 块的收尾 "});"
  */
-import { project, save, bus } from './core.js';
+import { project, save, bus, channelInfo } from './core.js';
 import { dict } from './mask.js';
 
 export const id = 'inject4';
@@ -19,7 +20,6 @@ const MAX_TAGS_HARD = 200;
 const MAX_TAGS_SOFT = 120;
 const POINTS_RENDER_MAX = 120;
 
-/* 【修复】CSS4 此前未定义 → mount 阶段 ReferenceError(被上层吞掉), I4 按钮全部不接线 */
 const CSS4 = `
 .i4-strip{display:flex;gap:6px;flex-wrap:wrap;font-size:12px;margin:4px 0}
 .i4-strip-item{border:1px solid var(--SmartThemeBorderColor,#666);border-radius:6px;padding:2px 6px}
@@ -95,8 +95,6 @@ function cfg() {
     return c;
 }
 function curSlot() { const c = cfg(); return c.slots[c.cur]; }
-/* 【修复·主因】取槽 此前未定义 → 顶层 const 通道 = {…取槽,…} 在模块求值时直接 ReferenceError。
- * inject4 被 index.js 静态导入, 一炸全炸, 整个工坊从酒馆里消失 */
 function 取槽(idx) {
     const c = cfg();
     return c.slots[Math.max(0, Math.min(c.slots.length - 1, Number(idx) || 0))];
@@ -220,11 +218,12 @@ function 反馈(text) {
 const errLog = [];
 function 报错(模块名, 动作, 异常) {
     const msg = `[${模块名}·${动作}] ${String((异常 && 异常.message) || 异常)}`;
+    const stamped = `${new Date().toLocaleTimeString('zh-CN', { hour12: false })} ${msg}`;
     const inl = document.querySelector('#i4_inline');
     if (inl) inl.textContent = '❌ ' + msg;
     const rp = document.querySelector('#i4_report');
     if (rp) rp.textContent = msg;
-    errLog.push(msg); if (errLog.length > 5) errLog.shift();
+    errLog.push(stamped); if (errLog.length > 8) errLog.shift();
     const ez = document.querySelector('#i4_errors');
     if (ez) ez.textContent = errLog.join('\n');
     console.error('[I4]', msg, 异常 || '');
@@ -245,6 +244,10 @@ function 写槽(提交, 目标) {
         if (bad.length) throw new Error(bad.join('；'));
         const ns = {};
         Object.keys(old).forEach(k => { ns[k] = 提交[k] !== undefined ? 提交[k] : old[k]; });
+        /* 【批1·#14】标签数量变化(增删点/重解析/撤销)即作废旧批次计划, 防止"重试本批"跑在错位的旧定义上 */
+        if (提交.lastPlan === undefined && 提交.tags !== undefined && ns.tags.length !== old.tags.length) {
+            ns.lastPlan = null;
+        }
         if (提交.params) ns.params = { ...old.params, ...提交.params };
         if (提交.tagger) ns.tagger = { ...old.tagger, ...提交.tagger };
         rebuildAssembled(ns);
@@ -284,7 +287,6 @@ function 请求(事件, 数据) {
 }
 function 注册渲染(区域, fn) { renderers[区域] = fn; }
 
-/* 【修复】autoSave 此前未定义 → 总要求/区间补充每敲一个字抛一次 ReferenceError */
 let autoSaveTimer = null;
 function autoSave() {
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
@@ -313,6 +315,13 @@ const 通道 = {
 
 /* ---- 主程序渲染 ---- */
 function renderStrip() {
+    const env = document.querySelector('#i4_env');
+    if (env) {
+        const ch = channelInfo();
+        env.textContent = ch.mode === 'st'
+            ? `⚠ 通道:主API(与酒馆对话共用连接, 生成期间请勿同时聊天)｜签名:${ch.style === 'object' ? '新版(已适配)' : ch.style === 'positional' ? '旧版' : '未知'}`
+            : `通道:独立API${ch.model ? '｜模型:' + ch.model : ''}`;
+    }
     const c = cfg();
     const el = document.querySelector('#i4_strip');
     if (!el) return;
@@ -371,7 +380,6 @@ function renderAll(root) {
 }
 
 /* ================= 面板 ================= */
-/* 【修复】html 此前没有 export → index.js 调 m.html() 抛 TypeError(无保护), 同样导致全盘不显示 */
 export function html() {
     return `
   <div id="i4_strip" class="i4-strip"></div>
@@ -384,6 +392,7 @@ export function html() {
     <select id="i4_conc" class="i4-sel"><option value="0">不限</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
   </div>
   <div id="i4_saved" style="font-size:11px;opacity:.7;text-align:right"></div>
+  <div id="i4_env" class="ne-status" style="margin:2px 0 0 0"></div>
   <div id="i4_inline" class="ne-status" style="color:#e7c877"></div>
   <div class="ne-status">主程序=框架+数据+通道; 功能全部是可独立替换的子模块; 任何异常都会显示在错误区, 不再静默。点图: 单击编辑·长按删除; 文本: 点标签内也可编辑。</div>
 
@@ -463,11 +472,12 @@ export function html() {
     <div class="ne-progress"><div id="i4_bar" class="ne-progress-bar"></div></div>
     <div id="i4_stat" class="ne-status">就绪</div>
     <div id="i4_report" class="ne-status"></div>
+    <div class="i4-row"><span style="font-size:11px;opacity:.7">错误区(最近8条·含时间)</span><button id="i4_errclear" class="menu_button i4-btn" style="flex:0 0 110px">🧹 清空错误</button></div>
     <div id="i4_errors" class="ne-status" style="color:#e77"></div>
   </div>
 
   <details class="i4-sec">
-    <summary>⑥ 批次状态（失败批可单独重试）</summary>
+    <summary>⑥ 批次状态（失败批可单独重试; 👁可查该批每次尝试的返回原文）</summary>
     <div id="i4_batches" class="ne-status">（未运行）</div>
   </details>
 
@@ -642,6 +652,12 @@ function wireShell(root) {
         if (!r.ok && r.error) 反馈('❌ 成稿: ' + r.error);
     });
     root.querySelector('#i4_abort').addEventListener('click', () => 发布('中止请求', {}));
+    root.querySelector('#i4_errclear').addEventListener('click', () => {
+        errLog.length = 0;
+        const ez = root.querySelector('#i4_errors');
+        if (ez) ez.textContent = '（已清空）';
+        反馈('✅ 错误区已清空');
+    });
     /* ⑦ 结果 */
     root.querySelector('#i4_view').addEventListener('change', () => 刷新('全文'));
     root.querySelector('#i4_copy').addEventListener('click', async () => {
