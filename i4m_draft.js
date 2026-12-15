@@ -1,7 +1,8 @@
 /* I4·模块·成稿 — 批次计算/执行引擎/掩码阶梯/校验重组/中止
+ * 批次1: 尝试日志/原因链/raw留存/中止分离/异常进错误区/正文安全判定
  * 校验锚点: 本文件最后一行是 init 内 return 块的收尾 "};"
  */
-import { llm, project, bus } from './core.js';
+import { llm, project, bus, isRefusalLike, ext } from './core.js';
 import { maskText, unmaskText, LEGEND } from './mask.js';
 
 export function init(通) {
@@ -106,6 +107,21 @@ export function init(通) {
             : [['masked-soft', '掩码soft'], ['masked-hard', '掩码hard'], ['plain', '明文']];
         const heavy = tags.some(t => 通.tagWords(t, s.params.defWords) >= 2000);
         const heavyLine = heavy ? '\n【长扩写指令】本批含大扩写点: 其内部需有完整小弧线(进入→铺垫→升级→小顶或波折→收), 分段落书写, 禁止流水账匀速推进。\n' : '';
+
+        /* 【批1·H2】尝试日志: 每次调用的档位/耗时/结果/返回预览全部落盘;
+         * 失败注记由真实原因链构成, 取代写死的"全部档位失败或被拦截"; 中止单独标注 */
+        const attemptLog = [];
+        let lastRawU = '', lastRawLen = 0, lastRawLabel = '';
+        const rec = (label, retry, brief, raw, map, ms) => {
+            const t = String(raw || '');
+            const rawU = map ? unmaskText(t, map) : t;
+            lastRawU = rawU; lastRawLen = t.length; lastRawLabel = label + (retry ? '·反馈重试' : '');
+            attemptLog.push({ label: lastRawLabel, ms, len: t.length, brief, pre: rawU.slice(0, 160), post: rawU.slice(-160) });
+            b.attempts = attemptLog;
+            b.lastRaw = { label: lastRawLabel, len: t.length, text: rawU.slice(0, 1500) };
+            if (cfg().cur === idx) 通.刷新('批次');
+        };
+
         let lastLabel = '';
         for (const [attempt, label] of attempts) {
             lastLabel = label;
@@ -148,10 +164,25 @@ ${AT ? `【可用玩法参考·代号】(灵感保底, 总要求优先)\n${AT}\n
 ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】全文中的代号原样保留, 禁止替换成露骨词汇, 禁止翻译/改写/增删代号——程序本地自动还原。代号书写不得降低细节密度。\n\n` : ''}`;
                 try {
                     if (t2 === 0 && cfg().cur === idx) 通.反馈(`📨 批${batchNo}请求已发出(${label}), 等待首字节…`);
+                    const t0 = Date.now();
                     const raw = await llm(prompt, { label: `I4·${s.name}·批${batchNo}·${label}` });
-                    if (isRefusal(raw)) { if (cfg().cur === idx) 通.反馈(`批${batchNo}${label}被拦截, 换下一档…`); break; }
+                    const ms = Date.now() - t0;
+                    if (isRefusalLike(raw)) {
+                        rec(label, t2 > 0, `拦截(输出${String(raw || '').trim().length}字)`, raw, map, ms);
+                        if (cfg().cur === idx) 通.反馈(`批${batchNo}${label}被拦截, 换下一档…`);
+                        break;
+                    }
                     const outM = (raw || '').trim();
-                    if (!outM) { if (cfg().cur === idx) 通.反馈(`批${batchNo}${label}空返回, 换下一档…`); break; }
+                    if (!outM) {
+                        rec(label, t2 > 0, '空返回', raw, map, ms);
+                        if (cfg().cur === idx) 通.反馈(`批${batchNo}${label}空返回, 换下一档…`);
+                        break;
+                    }
+                    if (outM.length < 80) {
+                        rec(label, t2 > 0, `过短(${outM.length}字, 不足以容纳窗口改写, 疑似拒答/截断)`, raw, map, ms);
+                        if (cfg().cur === idx) 通.反馈(`批${batchNo}${label}返回过短(${outM.length}字), 换下一档…`);
+                        break;
+                    }
                     const v = 通.verifyExtract(outM, segsM);
                     if (v.missing.length === 0) {
                         const expsU = v.exps.map(x => unmaskText(x || '', map));
@@ -179,30 +210,41 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
                             outResults[t.seq] = { text: exp, attempt: label, status: 'ok', note: '', ts: Date.now() };
                         });
                         if (problems.length) {
-                            if (t2 === 0) { feedback = `${problems.join('；')}。必须把每个<<注入N>>标签原位替换为对应扩写内容: 不得丢弃标签、不得原样保留标签。`; continue; }
+                            if (t2 === 0) { rec(label, false, `标签处理失败:${problems[0]}`, raw, map, ms); feedback = `${problems.join('；')}。必须把每个<<注入N>>标签原位替换为对应扩写内容: 不得丢弃标签、不得原样保留标签。`; continue; }
+                            rec(label, true, `标签处理失败:${problems[0]}`, raw, map, ms);
                             if (cfg().cur === idx) 通.反馈(`批${batchNo}${label}: ${problems[0]}…换下一档`);
                             break;
                         }
-                        if (shortPts.length && t2 === 0) { feedback = `以下扩写点过短: ${shortPts.join(', ')}。按各自目标字数与质量要求重写, 不得缩水。`; continue; }
+                        if (shortPts.length && t2 === 0) { rec(label, false, `成功但偏短(${shortPts.length}点)`, raw, map, ms); feedback = `以下扩写点过短: ${shortPts.join(', ')}。按各自目标字数与质量要求重写, 不得缩水。`; continue; }
+                        rec(label, t2 > 0, '成功', raw, map, ms);
                         const sNow = 通.取槽(idx);
                         const results = { ...sNow.results, ...outResults };
                         通.写槽({ results }, idx);
                         if (cfg().cur === idx) 通.反馈(`✅ 批${batchNo}完成(${label})${notes.length ? '｜' + notes.join('；') : ''}`);
                         return 'ok';
                     }
-                    if (t2 === 0) { feedback = `上次输出有${v.missing.length}段原文未精确保留(疑似改写原文或截断)。必须逐字保留窗口内全部原文, 只替换本批扩写点标签。`; continue; }
+                    if (t2 === 0) { rec(label, false, `校验未过:缺${v.missing.length}段`, raw, map, ms); feedback = `上次输出有${v.missing.length}段原文未精确保留(疑似改写原文或截断)。必须逐字保留窗口内全部原文, 只替换本批扩写点标签。`; continue; }
+                    rec(label, true, `校验未过:缺${v.missing.length}段`, raw, map, ms);
                     if (cfg().cur === idx) 通.反馈(`批${batchNo}${label}校验未通过(${v.missing.length}段), 换下一档…`);
                     break;
                 } catch (e) {
+                    rec(label, t2 > 0, `异常:${String((e && e.message) || e)}`, '', null, 0);
+                    通.报错(`成稿·${s.name}`, `批${batchNo}·${label}${t2 ? '·反馈重试' : ''}`, e);
                     if (cfg().cur === idx) 通.反馈(`批${batchNo}${label}调用失败: ${e.message}, 换下一档…`);
                     break;
                 }
             }
         }
+        const wasAborted = ABORT.has(idx);
         const sEnd = 通.取槽(idx);
         const results = { ...sEnd.results };
-        tags.forEach(t => { if (!通.isDone(sEnd, t.seq)) results[t.seq] = { text: '', attempt: lastLabel, status: 'failed', note: '全部档位失败或被拦截', ts: Date.now() }; });
+        const chain = attemptLog.length ? attemptLog.map(a => `${a.label}:${a.brief}`).join(' → ') : (wasAborted ? '未开始(中止)' : '无尝试记录');
+        const chanTag = ext.api.mode === 'st' ? '｜通道:主API' : '';
+        tags.forEach(t => {
+            if (!通.isDone(sEnd, t.seq)) results[t.seq] = { text: '', attempt: lastLabel, status: 'failed', note: wasAborted ? `已中止｜${chain}` : `失败原因链: ${chain}${chanTag}`, ts: Date.now() };
+        });
         通.写槽({ results }, idx);
+        if (!wasAborted && attemptLog.length) 通.报错(`成稿·${s.name}`, `批${batchNo}失败`, new Error(chain));
         return 'fail';
     }
 
@@ -250,7 +292,7 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
             }
         }
         通.写槽(提交, idx);
-        通.反馈(`${aborted ? '⏹ 已中止' : '✅ 本方案成稿结束'}: 成功${ok}批 失败${fail}批｜生成${words}字${vIdx >= 0 ? `｜已存入结果${vIdx + 1}` : ''}${fail > 0 ? '｜失败批可单独重试' : ''}`);
+        通.反馈(`${aborted ? '⏹ 已中止' : '✅ 本方案成稿结束'}: 成功${ok}批 失败${fail}批｜生成${words}字${vIdx >= 0 ? `｜已存入结果${vIdx + 1}` : ''}${fail > 0 ? '｜失败批可单独重试, 原因见⑥批次状态(👁)' : ''}`);
     }
 
     function startRun(root, idx, plan, range) {
@@ -282,6 +324,7 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
         if (!todo.length) { 通.报错('成稿·提交', '前提', new Error('范围内所有点均已生成(跳过已完成); 如需重跑请取消勾选跳过')); return; }
         const plan = computeBatches(s, todo);
         通.写槽({ lastPlan: plan }, idx);
+        if (ext.api.mode === 'st') 通.反馈('⚠ 主API模式: 本次生成经由酒馆主连接(与聊天共用), 生成期间建议不要同时聊天');
         const limit = cfg().settings.maxConc || 3;
         if (RUNNING.size >= limit) {
             WAITING.push({ idx, plan, range });
@@ -300,7 +343,7 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
     async function retryBatch(root, i) {
         const idx = cfg().cur; const s = 通.取槽(idx);
         const plan = s.lastPlan; const b = plan && plan[i];
-        if (!b) return;
+        if (!b) { 通.反馈('❌ 无有效批次计划(标签变更后已作废), 请先重新成稿'); return; }
         if (RUNNING.has(idx)) { 通.反馈('⏳ 本方案运行中'); return; }
         RUNNING.add(idx);
         通.刷新('活动栏');
@@ -317,7 +360,7 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
                 通.写槽({ versions: sNow.versions, runlog: [...sNow.runlog, { ts: Date.now(), retry: `批${i + 1}`, result: r }] }, idx);
             }
             通.刷新('批次'); 通.刷新('版本'); 通.刷新('全文');
-            通.反馈(r === 'ok' ? `✅ 批${i + 1}重试成功, 最新版本已更新` : `❌ 批${i + 1}重试仍失败, 可调整该点说明后再试`);
+            通.反馈(r === 'ok' ? `✅ 批${i + 1}重试成功, 最新版本已更新` : `❌ 批${i + 1}重试仍失败——原因链与返回原文见⑥批次状态(👁)`);
         } catch (e) { 通.报错('成稿·重试', '执行', e); }
         finally { RUNNING.delete(idx); 通.刷新('活动栏'); }
     }
@@ -334,6 +377,7 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
         el.textContent = `批次预览: ${plan.length}批｜待生成${todo.length}点｜预计总输出≈${totalOut}字｜预计耗时≈${Math.max(1, plan.length)}~${plan.length * 2}分钟\n` +
             plan.map((b, i) => `批${i + 1}: 注入${b.from}~${b.to}(${b.seqs.length}点, 输出≈${b.output}字${b.risk ? ' ⚠超预算风险' : ''})`).join('\n');
     }
+    let rawView = -1;
     function renderBatches(root) {
         const s = 通.读槽();
         const el = root.querySelector('#i4_batches');
@@ -342,11 +386,19 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
         el.innerHTML = plan.map((b, i) => {
             const done = b.seqs.every(q => 通.isDone(s, q));
             const st = b.status === 'running' ? '🔄 运行中' : done ? '✅' : b.status === 'fail' ? '❌' : '⏳';
-            return `<div class="i4-row">批${i + 1}(注入${b.from}~${b.to}, ${b.seqs.length}点, 输出≈${b.output}字) ${st} <button class="menu_button i4-btn" data-bretry="${i}" style="flex:0 0 110px">🔄 重试本批</button></div>`;
+            const lastA = (b.attempts && b.attempts.length) ? `｜末次:${b.attempts[b.attempts.length - 1].label}:${b.attempts[b.attempts.length - 1].brief}` : '';
+            const rawBtn = (b.lastRaw && b.lastRaw.text) ? `<button class="menu_button i4-btn" data-braw="${i}" style="flex:0 0 110px">👁 返回原文</button>` : '';
+            const rawBlock = (rawView === i && b.lastRaw) ? `<div class="ne-status" style="max-height:220px;color:#9fd">${通.esc(`[${b.lastRaw.label}｜${b.lastRaw.len}字]\n` + b.lastRaw.text)}${b.lastRaw.len > 1500 ? '\n…(已截断, 完整返回见日志)' : ''}</div>` : '';
+            return `<div class="i4-row">批${i + 1}(注入${b.from}~${b.to}, ${b.seqs.length}点, 输出≈${b.output}字) ${st}${lastA} <button class="menu_button i4-btn" data-bretry="${i}" style="flex:0 0 110px">🔄 重试本批</button>${rawBtn}</div>${rawBlock}`;
         }).join('');
         el.querySelectorAll('button[data-bretry]').forEach(btn => btn.addEventListener('click', async () => {
             if (RUNNING.has(cfg().cur)) { 通.反馈('⏳ 本方案运行中'); return; }
             await retryBatch(root, Number(btn.dataset.bretry));
+        }));
+        el.querySelectorAll('button[data-braw]').forEach(btn => btn.addEventListener('click', () => {
+            const i2 = Number(btn.dataset.braw);
+            rawView = (rawView === i2) ? -1 : i2;
+            通.刷新('批次');
         }));
     }
     通.注册渲染('预览', (root) => { try { renderPreview(root); } catch (e) { 通.报错('成稿·预览', '渲染', e); } });
