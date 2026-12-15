@@ -57,7 +57,7 @@ export function mount(root) {
     const st = m => { root.querySelector('#cf_status').textContent = m; };
     let card = null;
     root.querySelector('#cf_go').addEventListener('click', () => {
-        p.meta.name = project().meta.name;
+        /* 【修复】删除了原来的自赋值 no-op 行 p.meta.name = project().meta.name; */
         card = buildCard(root.querySelector('#cf_name').value.trim(), Number(root.querySelector('#cf_min').value) || 0, st);
         if (card) {
             p.artifacts.s7_card = card;
