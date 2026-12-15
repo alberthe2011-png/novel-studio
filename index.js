@@ -190,12 +190,20 @@ jQuery(() => {
     master += drawer('📊 状态栏（进度与产物下载）', statusHTML);
     master += drawer('🔌 解析通道（独立API·防挂死）', `<div id="ns_api">${API_HTML}</div>`);
     master += drawer('📁 工程管理', projHTML);
-    MODULES.forEach(m => { master += drawer(TITLES[m.id] || m.title, `<div id="ns_${m.id}">${m.html()}</div>`); });
+    /* 【加固】单个模块 html 缺失/抛错时只降级该模块, 不再连坐整个工坊 */
+    MODULES.forEach(m => {
+        let inner = '';
+        try { inner = (typeof m.html === 'function') ? m.html() : '<div class="ne-status">⚠ 此模块缺少 html 导出</div>'; }
+        catch (e) { console.error('[NovelStudio] 模块html失败:', m.id, e); inner = '<div class="ne-status">⚠ 此模块渲染失败(详见F12控制台)</div>'; }
+        master += drawer(TITLES[m.id] || m.title, `<div id="ns_${m.id}">${inner}</div>`);
+    });
     master += '</div>';
     host.insertAdjacentHTML('beforeend', drawer('📖 小说工坊（点开使用）', master));
 
     mountApi(document.getElementById('ns_api'));
+    /* 【加固】挂载逐模块隔离, 并检查 mount 是否存在 */
     MODULES.forEach(m => {
+        if (typeof m.mount !== 'function') return;
         try { m.mount(document.getElementById('ns_' + m.id)); }
         catch (e) { console.error('[NovelStudio] 模块挂载失败:', m.id, e); }
     });
