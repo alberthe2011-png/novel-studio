@@ -7,14 +7,16 @@ export const title = 'I4·方案工作台（三方案·密度打标·范围分�
 /* ================= 调参区 ================= */
 const MAX_TAGS_HARD = 200;
 const MAX_TAGS_SOFT = 120;
-const OUT_BUDGET = 6500;      // 单批输出预算(窗口原文+Σ扩写)
-const WORD_MAX = 5000;        // 单点扩写上限
+const OUT_BUDGET = 6500;
+const WORD_MAX = 5000;
 const WORD_MIN = 50;
-const WIN_MAX = 5000;         // 单批窗口跨度上限(自动切批)
+const WIN_MAX = 5000;
 const ECHO_THRESHOLD = 0.35;
 const DENS_MIN = 100, DENS_MAX = 5000;
 const BONUS_MAX = 500;
 const POINTS_RENDER_MAX = 120;
+const ADJ_GAP = 10;           // 相邻判定: 间距<10字视为相邻, 扩写合并
+const UNDO_MAX = 10;
 
 const ELEMS = {
     light: ['舌吻/深吻', '耳后舔舐', '隔布抚摸', '大腿内侧游走', '指尖逗弄', '颈侧吮吻'],
@@ -26,13 +28,16 @@ const ELEMS = {
 };
 
 let MROOT = null;
-const RUNNING = new Set();   // 正在运行的方案槽 idx
-const WAITING = [];          // 排队 {idx, plan, range}
-const ABORT = new Set();     // 请求中止的槽
-const CURBATCH = {};         // idx -> '批3/8·注入4~6'
-let MODE = 'txt';            // txt | map
+const RUNNING = new Set();
+const WAITING = [];
+const ABORT = new Set();
+const CURBATCH = {};
+const UNDO = [[], [], []];
+const DELMODE = { active: false, sel: new Set() };
+let MODE = 'txt';
 let editSeq = -1;
 let saveTimer = null;
+let suppressClickUntil = 0;
 
 /* ================= 状态 ================= */
 function mkSlot(idx) {
@@ -56,7 +61,15 @@ function cfg() {
     const p = project();
     const c = p.artifacts.inject4 ??= { cur: 0, slots: [mkSlot(0), mkSlot(1), mkSlot(2)], settings: {} };
     if (!Array.isArray(c.slots) || c.slots.length !== 3) c.slots = [mkSlot(0), mkSlot(1), mkSlot(2)];
-    c.slots.forEach((s, i) => { Object.keys(mkSlot(i)).forEach(k => { if (s[k] === undefined) s[k] = mkSlot(i)[k]; }); });
+    c.slots.forEach((s, i) => {
+        const base = mkSlot(i);
+        Object.keys(base).forEach(k => { if (s[k] === undefined) s[k] = base[k]; });
+        s.params = { ...base.params, ...(s.params || {}) };
+        s.tagger = { ...base.tagger, ...(s.tagger || {}) };
+        s.range = s.range || { from: 1, to: 0 };
+        s.results ??= {}; s.runlog ??= [];
+        if (!Array.isArray(s.versions) || s.versions.length !== 3) s.versions = [null, null, null];
+    });
     c.settings ??= { maxConc: 0 };
     return c;
 }
@@ -83,6 +96,24 @@ function autoSave(root) {
     }, 500);
 }
 
+/* ================= 撤销栈 ================= */
+function pushUndo(root) {
+    const c = cfg(); const s = c.slots[c.cur];
+    UNDO[c.cur].push({
+        sourceText: s.sourceText, tags: s.tags, lastParse: s.lastParse,
+        results: { ...s.results }, assembled: s.assembled
+    });
+    if (UNDO[c.cur].length > UNDO_MAX) UNDO[c.cur].shift();
+}
+function undoSlot(root) {
+    const c = cfg(); const idx = c.cur; const s = c.slots[idx];
+    const snap = UNDO[idx].pop();
+    if (!snap) { stat(root, '↩ 没有可撤销的操作'); return; }
+    Object.assign(s, snap);
+    save(); renderAll(root);
+    stat(root, '↩ 已撤销一步');
+}
+
 /* ================= 标签解析 ================= */
 const TAG_RE = /(?:<<|《《|\[\[|【|〔|〖)\s*注入\s*(\d{1,3})\s*(?:[|｜:：]([^>\]】》〕〗\n]*))?\s*(?:>>|》》|\]\]|】|〕|〗)/g;
 const QUOTE_PAIRS = [['「', '」'], ['『', '』'], ['“', '”'], ['‘', '’']];
@@ -92,11 +123,11 @@ function parseTags(text) {
     TAG_RE.lastIndex = 0;
     let m;
     while ((m = TAG_RE.exec(text || '')) !== null)
-        raw.push({ pos: m.index, len: m[0].length, note: (m[2] || '').trim() });
+        raw.push({ pos: m.index, len: m[0].length, num: Number(m[1]), note: (m[2] || '').trim() });
     return raw.map((t, i) => {
         const wm = t.note.match(/扩\s*(\d{1,4})\s*字/);
         const words = wm ? Math.min(WORD_MAX, Math.max(WORD_MIN, Number(wm[1]))) : 0;
-        return { seq: i + 1, pos: t.pos, len: t.len, note: t.note, textNum: Number(m ? raw.length : 0), words };
+        return { seq: i + 1, pos: t.pos, len: t.len, note: t.note, textNum: t.num, words };
     });
 }
 function tagString(t) { return `<<注入${t.seq}${t.note ? '|' + t.note : ''}>>`; }
@@ -112,24 +143,24 @@ function normalizeTags(text) {
     }
     return out;
 }
-
 function inDialogue(text, pos) {
     for (const [o, c] of QUOTE_PAIRS) {
         if (text.lastIndexOf(o, pos) > text.lastIndexOf(c, pos)) return true;
     }
     return (text.slice(0, pos).match(/"/g) || []).length % 2 === 1;
 }
-
 function validateTags(text, tags) {
     const hard = [], warns = [];
-    if (!tags.length) hard.push('未找到任何标签: 用「➕ 光标处插入标签」「智能打标」或手写 <<注入1>>');
+    if (!tags.length) hard.push('未找到任何标签: 用「➕插标」「智能打标」或手写 <<注入1>>');
     if (tags.length > MAX_TAGS_HARD) hard.push(`标签数${tags.length}超过上限${MAX_TAGS_HARD}`);
-    tags.forEach((t) => {
+    tags.forEach((t, i) => {
         if (t.note.length > 80) warns.push({ seq: t.seq, msg: '内联备注过长' });
         if (inDialogue(text, t.pos)) warns.push({ seq: t.seq, msg: '疑似位于对话引号内' });
         if (t.pos < 10 || t.pos > text.length - 10) warns.push({ seq: t.seq, msg: '距文首/文尾过近' });
+        const nxt = tags[i + 1];
+        if (nxt && nxt.pos - (t.pos + t.len) < ADJ_GAP) warns.push({ seq: t.seq, msg: `与注入${nxt.seq}相邻, 两点扩写将合并为一段` });
     });
-    if (tags.length > MAX_TAGS_SOFT) warns.push({ seq: 0, msg: `标签数${tags.length}, 批次与耗时较大, 建议分范围跑` });
+    if (tags.length > MAX_TAGS_SOFT) warns.push({ seq: 0, msg: `标签数${tags.length}, 建议分范围跑` });
     return { hard, warns };
 }
 
@@ -137,7 +168,6 @@ function tailSentences(text) {
     const m = String(text || '').match(/[^。！？…]+[。！？…]/g) || [];
     return (m.slice(-2).join('') || String(text || '').slice(-160)).trim();
 }
-
 function shingleSet(t, n) {
     const s = new Set(); t = t || '';
     for (let i = 0; i + n <= t.length; i++) s.add(t.slice(i, i + n));
@@ -150,7 +180,6 @@ function dupRatio(text, ref) {
     for (let i = 0; i + 10 <= t.length; i++) { tot++; if (rs.has(t.slice(i, i + 10))) hit++; }
     return tot ? hit / tot : 0;
 }
-
 function findSeg(out, seg, from) {
     let pos = out.indexOf(seg, from);
     if (pos >= 0) return [pos, pos + seg.length];
@@ -176,19 +205,22 @@ function verifyExtract(out, segs) {
     }
     return { exps, missing, tail: out.slice(cursor) };
 }
-
 function rebuildAssembled(s) {
     let out = ''; let last = 0;
     for (const t of s.tags) {
         out += s.sourceText.slice(last, t.pos);
         const r = s.results[t.seq];
-        out += (r && r.status === 'ok' && r.text) ? r.text : tagString(t);
+        out += (r && r.status === 'ok') ? r.text : tagString(t);
         last = t.pos + t.len;
     }
     out += s.sourceText.slice(last);
     s.assembled = out;
 }
-function okCount(s) { let n = 0; s.tags.forEach(t => { const r = s.results[t.seq]; if (r && r.status === 'ok') n++; }); return n; }
+function isDone(s, seq) {
+    const r = s.results[seq];
+    return !!(r && r.status === 'ok' && (r.text.length > 0 || r.merged));
+}
+function okCount(s) { let n = 0; s.tags.forEach(t => { if (isDone(s, t.seq)) n++; }); return n; }
 function allCodes() {
     const d = dict();
     return [...d.T1.map(x => x[0]), ...d.T2.map(x => x[0]), ...(d.RS || []).map(x => x[0]), ...(d.US || []).map(x => x[0])];
@@ -246,6 +278,7 @@ function autoTagRun(root) {
     const tg = s.tagger;
     const text = s.sourceText;
     if (!text) { stat(root, '❌ 先载入源文本'); return; }
+    pushUndo(root);
     const N = Math.max(1, Math.min(200, Number(tg.count) || 10));
     const spacing = Number(tg.spacing) || 0;
     const win = Math.min(DENS_MAX, Math.max(DENS_MIN, Number(tg.window) || 500));
@@ -288,7 +321,7 @@ function autoTagRun(root) {
     s.results = {}; s.assembled = ''; s.range = { from: 1, to: s.tags.length };
     save();
     renderAll(root);
-    stat(root, `✅ ${STRAT_NAME[tg.strategy]}打标完成: 铺了${s.tags.length}个点(请求${N}个, 受间距约束)${tg.strategy === 'fill' && tg.bonus > 0 ? `；填充点字数已加成+${tg.bonus}%` : ''}。可在点图模式逐点写说明`);
+    stat(root, `✅ ${STRAT_NAME[tg.strategy]}打标完成: 铺了${s.tags.length}个点(请求${N}个)${tg.strategy === 'fill' && tg.bonus > 0 ? `；填充点字数+${tg.bonus}%` : ''}。建议进点图模式逐点写说明`);
 }
 
 function renderDensity(root) {
@@ -310,7 +343,7 @@ function renderDensity(root) {
         const s0 = b * per * win, s1 = Math.min(s.sourceText.length, (b + 1) * per * win);
         return s.tags.some(t => t.pos >= s0 && t.pos < s1) ? '▼' : '　';
     }).join('');
-    el.textContent = `密度: ${bars}\n打标: ${marks}\n(窗口${win}字×${curve.length}段, 已分块压缩显示; ▼=标签位置)`;
+    el.textContent = `密度: ${bars}\n打标: ${marks}\n(窗口${win}字×${curve.length}段, 分块显示; ▼=标签位置)`;
 }
 
 /* ================= 批次计算 ================= */
@@ -351,7 +384,7 @@ function computeBatches(s, seqs) {
 function rangeTodo(s, range) {
     const todo = [];
     for (let q = range.from; q <= Math.min(range.to, s.tags.length); q++) {
-        if (s.params.skipDone && s.results[q] && s.results[q].status === 'ok') continue;
+        if (s.params.skipDone && isDone(s, q)) continue;
         todo.push(q);
     }
     return todo;
@@ -374,7 +407,7 @@ function renderStrip() {
         else if (WAITING.some(w => w.idx === i)) st = '⏸ 排队';
         else st = s.tags.length ? `✅ ${okCount(s)}/${s.tags.length}点` : '○ 空闲';
         const failN = Object.values(s.results).filter(r => r.status === 'failed').length;
-        return `<span class="i4-strip-item${RUNNING.has(i) ? ' run' : ''}">方案${i + 1}·${esc(s.name)}: ${st}${failN ? `(失败${failN})` : ''}</span>`;
+        return `<span class="i4-strip-item${RUNNING.has(i) ? ' run' : ''}">${esc(s.name)}: ${st}${failN ? `(败${failN})` : ''}</span>`;
     }).join('');
     const go = document.querySelector('#i4_go');
     if (go) {
@@ -391,17 +424,90 @@ function renderMap(root) {
     const s = curSlot();
     const el = root.querySelector('#i4_map');
     const parts = [];
+    if (DELMODE.active) {
+        parts.push(`<div class="i4-delbar"><b>🗑 删除模式</b> 已选${DELMODE.sel.size}个 <button class="menu_button i4-btn" id="i4_delok">🗑 删除所选</button> <button class="menu_button i4-btn" id="i4_delexit">完成</button></div>`);
+    }
     let last = 0;
     for (const t of s.tags) {
         parts.push(esc(s.sourceText.slice(last, t.pos)));
         const nt = noteText(t);
+        const selCls = DELMODE.active && DELMODE.sel.has(t.seq) ? ' delsel' : '';
         const label = `«注入${t.seq} · ${nt ? (nt.length > 14 ? nt.slice(0, 14) + '…' : nt) + ' · ' : ''}${tagWords(t, s.params.defWords)}字»`;
-        parts.push(`<span class="i4-chip${nt ? '' : ' empty'}" data-seq="${t.seq}">${esc(label)}</span>`);
+        parts.push(`<span class="i4-chip${nt ? '' : ' empty'}${selCls}" data-seq="${t.seq}">${esc(label)}</span>`);
         last = t.pos + t.len;
     }
     parts.push(esc(s.sourceText.slice(last)));
     el.innerHTML = parts.join('') || '（空）';
-    el.querySelectorAll('.i4-chip').forEach(ch => ch.addEventListener('click', () => openEditor(root, Number(ch.dataset.seq))));
+    el.querySelectorAll('.i4-chip').forEach(ch => {
+        const seq = Number(ch.dataset.seq);
+        let lp = null, fired = false;
+        ch.addEventListener('touchstart', () => { fired = false; lp = setTimeout(() => { fired = true; enterDeleteMode(root, seq); }, 500); }, { passive: true });
+        ch.addEventListener('touchmove', () => { if (lp) clearTimeout(lp); }, { passive: true });
+        ch.addEventListener('touchend', () => { if (lp) clearTimeout(lp); });
+        ch.addEventListener('touchcancel', () => { if (lp) clearTimeout(lp); });
+        ch.addEventListener('contextmenu', (ev) => { ev.preventDefault(); enterDeleteMode(root, seq); });
+        ch.addEventListener('click', (ev) => {
+            if (fired) { fired = false; ev.preventDefault(); return; }
+            if (Date.now() < suppressClickUntil) return;
+            if (DELMODE.active) { toggleDelSel(root, seq); return; }
+            openEditor(root, seq);
+        });
+    });
+    const okb = el.querySelector('#i4_delok');
+    if (okb) okb.addEventListener('click', () => commitDelete(root));
+    const exb = el.querySelector('#i4_delexit');
+    if (exb) exb.addEventListener('click', () => exitDeleteMode(root));
+}
+function enterDeleteMode(root, seq) {
+    DELMODE.active = true;
+    DELMODE.sel = new Set([seq]);
+    suppressClickUntil = Date.now() + 700;
+    renderMap(root);
+}
+function toggleDelSel(root, seq) {
+    if (DELMODE.sel.has(seq)) DELMODE.sel.delete(seq); else DELMODE.sel.add(seq);
+    renderMap(root);
+}
+function exitDeleteMode(root) {
+    DELMODE.active = false;
+    DELMODE.sel = new Set();
+    renderMap(root);
+}
+function deletePoints(root, seqSet) {
+    const c = cfg(); const s = c.slots[c.cur];
+    pushUndo(root);
+    let out = ''; let last = 0; let newSeq = 0;
+    const map = {};
+    s.tags.forEach(t => {
+        out += s.sourceText.slice(last, t.pos);
+        if (!seqSet.has(t.seq)) { newSeq++; map[t.seq] = newSeq; }
+        last = t.pos + t.len;
+    });
+    out += s.sourceText.slice(last);
+    s.sourceText = out;
+    s.tags = parseTags(out);
+    s.lastParse = out;
+    const nr = {};
+    Object.entries(s.results).forEach(([q, r]) => { const nn = map[Number(q)]; if (nn) nr[nn] = r; });
+    s.results = nr;
+    rebuildAssembled(s);
+    s.range = { from: 1, to: s.tags.length };
+    save();
+    renderAll(root);
+    return seqSet.size;
+}
+function commitDelete(root) {
+    const s = curSlot();
+    const n = DELMODE.sel.size;
+    if (!n) { exitDeleteMode(root); return; }
+    deletePoints(root, new Set(DELMODE.sel));
+    DELMODE.active = false; DELMODE.sel = new Set();
+    stat(root, `✅ 已删除${n}个标签(结果平移保留), 可 ↩ 撤销`);
+}
+function exitDeleteMode(root) {
+    DELMODE.active = false;
+    DELMODE.sel = new Set();
+    renderMap(root);
 }
 
 function renderPoints(root) {
@@ -413,10 +519,11 @@ function renderPoints(root) {
     const v = validateTags(s.sourceText, s.tags);
     const warnMap = {};
     ((v && v.warns) || []).forEach(w => { (warnMap[w.seq] ??= []).push(w.msg); });
+    const ctx = s.params.ctx || 250;
     const totalWords = s.tags.reduce((a, t) => a + tagWords(t, s.params.defWords), 0);
-    const rows = [`共${s.tags.length}点｜已生成${okCount(s)}｜扩写总量≈${totalWords}字｜源文本${s.sourceText.length}字`];
+    const rows = [`共${s.tags.length}点｜已完成${okCount(s)}｜扩写总量≈${totalWords}字｜源文本${s.sourceText.length}字（✕可删点, 结果平移保留, ↩可撤销）`];
     s.tags.forEach(t => {
-        const done = s.results[t.seq] && s.results[t.seq].status === 'ok';
+        const done = isDone(s, t.seq);
         const nt = noteText(t);
         if (f === 'nonote' && nt) return;
         if (f === 'undone' && done) return;
@@ -424,10 +531,14 @@ function renderPoints(root) {
         if (f === 'warn' && !((warnMap[t.seq] || []).length)) return;
         if (t.seq < jump) return;
         const snip = s.sourceText.slice(Math.max(0, t.pos - 12), t.pos + t.len + 12).replace(/\n+/g, ' ');
-        rows.push(`<div>第${t.seq}点｜${tagWords(t, s.params.defWords)}字｜${done ? '✅' : '⏳'}｜${nt ? '📝' : '○'}${(warnMap[t.seq] || []).length ? '｜⚠ ' + warnMap[t.seq].join('；') : ''}｜…${esc(snip)}…</div>`);
+        rows.push(`<div class="i4-row">第${t.seq}点｜${tagWords(t, s.params.defWords)}字｜${done ? '✅' : '⏳'}｜${nt ? '📝' : '○'}${(warnMap[t.seq] || []).length ? '｜⚠ ' + warnMap[t.seq].join('；') : ''}｜…${esc(snip)}… <button class="menu_button i4-btn" data-px="${t.seq}" style="flex:0 0 34px">✕</button></div>`);
         if (rows.length > POINTS_RENDER_MAX) return;
     });
     el.innerHTML = rows.slice(0, POINTS_RENDER_MAX + 1).join('');
+    el.querySelectorAll('button[data-px]').forEach(btn => btn.addEventListener('click', () => {
+        const n = deletePoints(root, new Set([Number(btn.dataset.px)]));
+        stat(root, `✅ 已删除${n}个标签(结果平移保留), 可 ↩ 撤销`);
+    }));
 }
 
 function renderPreview(root) {
@@ -449,9 +560,9 @@ function renderBatches(root) {
     const plan = s.lastPlan;
     if (!plan || !plan.length) { el.textContent = '（未运行）'; return; }
     el.innerHTML = plan.map((b, i) => {
-        const done = b.seqs.every(q => s.results[q] && s.results[q].status === 'ok');
+        const done = b.seqs.every(q => isDone(s, q));
         const st = b.status === 'running' ? '🔄 运行中' : done ? '✅' : b.status === 'fail' ? '❌' : '⏳';
-        return `<div>批${i + 1}(注入${b.from}~${b.to}, ${b.seqs.length}点, 输出≈${b.output}字) ${st} <button class="menu_button" data-bretry="${i}" style="flex:0 0 96px">🔄 重试本批</button></div>`;
+        return `<div class="i4-row">批${i + 1}(注入${b.from}~${b.to}, ${b.seqs.length}点, 输出≈${b.output}字) ${st} <button class="menu_button i4-btn" data-bretry="${i}" style="flex:0 0 110px">🔄 重试本批</button></div>`;
     }).join('');
     el.querySelectorAll('button[data-bretry]').forEach(btn => btn.addEventListener('click', async () => {
         if (RUNNING.has(cfg().cur)) { stat(root, '⏳ 本方案运行中'); return; }
@@ -468,7 +579,7 @@ function renderVersions(root) {
         if (!v) return `<span style="opacity:.45">[结果${i + 1} 空]</span>`;
         return `<span class="i4-chip${s.viewV === i ? ' on' : ''}" data-v="${i}">结果${i + 1}${v.pin ? ' 📌' : ''}${s.viewV === i ? ' ◀' : ''}</span>`;
     }).join('  ');
-    const pins = s.versions.map((v, i) => v ? `<button class="menu_button" data-pin="${i}" style="flex:0 0 auto">${v.pin ? '🔓解锁' : '📌锁定'}结果${i + 1}</button>` : '').join('');
+    const pins = s.versions.map((v, i) => v ? `<button class="menu_button i4-btn" data-pin="${i}">${v.pin ? '🔓解锁' : '📌锁定'}${i + 1}</button>` : '').join('');
     el.innerHTML = tabs + '<br>' + pins;
     el.querySelectorAll('[data-v]').forEach(ch => ch.addEventListener('click', () => { const c = cfg(); c.slots[c.cur].viewV = Number(ch.dataset.v); save(); renderVersions(root); renderOut(root); }));
     el.querySelectorAll('[data-pin]').forEach(b => b.addEventListener('click', () => {
@@ -478,11 +589,11 @@ function renderVersions(root) {
     const v = s.viewV >= 0 ? s.versions[s.viewV] : null;
     info.textContent = v
         ? `时间:${new Date(v.ts).toLocaleString()}｜范围:${v.range}｜成功${v.ok}/${v.total}点｜成稿${v.words}字｜要求快照: ${(v.req || '').slice(0, 40)}…`
-        : '（尚无版本; 每次成稿自动存入一个版本槽, 📌锁定防覆盖）';
+        : '（尚无版本; 每次成稿自动存一版, 📌锁定防覆盖）';
 }
 
 function renderOut(root) {
-    const c = cfg(); const s = curSlot();
+    const s = curSlot();
     const view = root.querySelector('#i4_view').value;
     const ta = root.querySelector('#i4_out');
     const v = s.viewV >= 0 ? s.versions[s.viewV] : null;
@@ -507,6 +618,80 @@ function renderOut(root) {
         return;
     }
     ta.value = s.sourceText;
+}
+
+function renderEditorPanel(root) {
+    const c = cfg(); const s = curSlot();
+    const panel = root.querySelector('#i4_edpanel');
+    const t = s.tags[editSeq - 1];
+    if (editSeq < 1 || !t) { panel.style.display = 'none'; return; }
+    panel.style.display = 'block';
+    const chips = chipList();
+    panel.innerHTML = `
+    <div class="i4-edhead"><span>✏ 注入点 ${editSeq}/${s.tags.length}（${esc(s.name)}）</span><button id="i4_ed_close" class="menu_button i4-btn">✕</button></div>
+    <div style="font-size:11px;opacity:.75;margin-top:4px">说明 = 该点最高指令（与总要求同级, 点内冲突以说明为准）; 字数留空=全局默认${s.params.defWords}字</div>
+    <label>说明（主输入）</label>
+    <textarea id="i4_ed_note" class="text_pole textarea_compact" rows="3">${esc(noteText(t))}</textarea>
+    <div class="i4-row">
+      <span>字数</span><input id="i4_ed_words" type="number" class="i4-num" min="${WORD_MIN}" max="${WORD_MAX}" value="${t.words || ''}" placeholder="默认">
+      <span style="font-size:11px;opacity:.7">当前:${tagWords(t, s.params.defWords)}字</span>
+    </div>
+    <label>快捷元素（备选, 点击追加）</label>
+    <div>${chips.map(x => `<span class="i4-chip" data-c="${esc(x)}">${esc(x)}</span>`).join('')}</div>
+    <div class="i4-row">
+      <button id="i4_ed_prev" class="menu_button i4-btn">◀上一点</button>
+      <button id="i4_ed_next" class="menu_button i4-btn">下一点▶</button>
+      <button id="i4_ed_unset" class="menu_button i4-btn">▶未说明点</button>
+      <button id="i4_ed_save" class="menu_button i4-btn">💾保存</button>
+      <button id="i4_ed_savenext" class="menu_button i4-btn">💾▶下一点</button>
+      <button id="i4_ed_del" class="menu_button i4-btn" style="border-color:#a33;color:#e77">🗑删点</button>
+    </div>`;
+    panel.scrollIntoView({ block: 'nearest' });
+    panel.querySelectorAll('.i4-chip[data-c]').forEach(ch => ch.addEventListener('click', () => {
+        const ta = panel.querySelector('#i4_ed_note');
+        if (ta.value.includes(ch.dataset.c)) return;
+        ta.value = ta.value ? ta.value + '；' + ch.dataset.c : ch.dataset.c;
+    }));
+    panel.querySelector('#i4_ed_close').addEventListener('click', () => { panel.style.display = 'none'; editSeq = -1; });
+    panel.querySelector('#i4_ed_save').addEventListener('click', () => { writeEditorBack(root); renderAll(root); stat(root, `✅ 注入点${editSeq >= 0 ? editSeq : ''}说明已保存`); });
+    panel.querySelector('#i4_ed_savenext').addEventListener('click', () => {
+        writeEditorBack(root); renderAll(root);
+        const s2 = curSlot();
+        if (editSeq < s2.tags.length) openEditor(root, editSeq + 1);
+        else { panel.style.display = 'none'; editSeq = -1; stat(root, '✅ 已到最后一个点'); }
+    });
+    panel.querySelector('#i4_ed_prev').addEventListener('click', () => { if (editSeq > 1) { writeEditorBack(root); renderAll(root); openEditor(root, editSeq - 1); } });
+    panel.querySelector('#i4_ed_next').addEventListener('click', () => { if (editSeq < s.tags.length) { writeEditorBack(root); renderAll(root); openEditor(root, editSeq + 1); } });
+    panel.querySelector('#i4_ed_unset').addEventListener('click', () => {
+        writeEditorBack(root); renderAll(root);
+        const s2 = curSlot();
+        let n = -1;
+        for (let q = editSeq + 1; q <= s2.tags.length && n < 0; q++) if (!noteText(s2.tags[q - 1])) n = q;
+        for (let q = 1; q <= s2.tags.length && n < 0; q++) if (!noteText(s2.tags[q - 1])) n = q;
+        if (n > 0) openEditor(root, n);
+        else { panel.style.display = 'none'; editSeq = -1; stat(root, '✅ 所有点均已写说明'); }
+    });
+    panel.querySelector('#i4_ed_del').addEventListener('click', () => {
+        const n = deletePoints(root, new Set([editSeq]));
+        editSeq = -1; panel.style.display = 'none';
+        stat(root, `✅ 已删除${n}个标签(结果平移保留), 可 ↩ 撤销`);
+    });
+}
+function openEditor(root, seq) { editSeq = seq; renderEditorPanel(root); }
+function writeEditorBack(root) {
+    const s = curSlot();
+    const seq = editSeq;
+    const t = s.tags[seq - 1];
+    if (!t) return;
+    const panel = root.querySelector('#i4_edpanel');
+    const note = panel.querySelector('#i4_ed_note').value.trim();
+    const words = Math.min(WORD_MAX, Math.max(0, Number(panel.querySelector('#i4_ed_words').value) || 0));
+    const content = (words ? `扩${words}字` : '') + (note ? (words ? ';' : '') + note : '');
+    pushUndo(root);
+    s.sourceText = s.sourceText.slice(0, t.pos) + `<<注入${seq}${content ? '|' + content : ''}>>` + s.sourceText.slice(t.pos + t.len);
+    s.tags = parseTags(s.sourceText);
+    s.lastParse = s.sourceText;
+    save();
 }
 
 function renderAll(root) {
@@ -545,106 +730,11 @@ function renderAll(root) {
     renderStrip();
 }
 
-/* ================= 点说明编辑器 ================= */
-function chipList() {
-    const base = [...ELEMS.light, ...ELEMS.mid, ...ELEMS.heavy, ...ELEMS.verbal, ...ELEMS.mem, ...ELEMS.surprise];
-    const pool = getPool().map(a => a.name).filter(Boolean);
-    return [...new Set([...base, ...pool])];
-}
-function openEditor(root, seq) {
-    const s = curSlot();
-    const t = s.tags[seq - 1];
-    if (!t) return;
-    editSeq = seq;
-    const m = root.querySelector('#i4_modal');
-    m.style.display = 'block';
-    m.innerHTML = `<div class="i4-box">
-    <h3>注入点 ${seq} / ${s.tags.length}（${s.name}）</h3>
-    <div style="font-size:12px;opacity:.75">说明 = 该点内容的最高指令（与总要求同级, 点内冲突以说明为准）; 目标字数留空=用全局默认</div>
-    <label>说明（主输入, 手动填写为主）</label>
-    <textarea id="i4_ed_note" class="text_pole textarea_compact" rows="4">${esc(noteText(t))}</textarea>
-    <label>目标字数（当前: ${tagWords(t, s.params.defWords)}字）</label>
-    <input id="i4_ed_words" type="number" min="${WORD_MIN}" max="${WORD_MAX}" value="${t.words || ''}" placeholder="留空=全局默认">
-    <label>快捷元素（备选, 点击追加到说明）</label>
-    <div id="i4_ed_chips">${chipList().map(x => `<span class="i4-chip" data-c="${esc(x)}">${esc(x)}</span>`).join('')}</div>
-    <div class="ne-buttons">
-      <button id="i4_ed_prev" class="menu_button">◀ 上一点</button>
-      <button id="i4_ed_next" class="menu_button">下一点 ▶</button>
-      <button id="i4_ed_unset" class="menu_button">▶ 未说明点</button>
-    </div>
-    <div class="ne-buttons">
-      <button id="i4_ed_save" class="menu_button">💾 保存</button>
-      <button id="i4_ed_savenext" class="menu_button">💾▶ 保存并下一点</button>
-      <button id="i4_ed_del" class="menu_button" style="border-color:#a33;color:#e77">🗑 删除该点</button>
-      <button id="i4_ed_close" class="menu_button">取消</button>
-    </div>
-  </div>`;
-    m.querySelectorAll('#i4_ed_chips .i4-chip').forEach(ch => ch.addEventListener('click', () => {
-        const ta = m.querySelector('#i4_ed_note');
-        if (ta.value.includes(ch.dataset.c)) return;
-        ta.value = ta.value ? ta.value + '；' + ch.dataset.c : ch.dataset.c;
-    }));
-    m.querySelector('#i4_ed_save').addEventListener('click', () => saveEditor(root, 'close'));
-    m.querySelector('#i4_ed_savenext').addEventListener('click', () => saveEditor(root, 'next'));
-    m.querySelector('#i4_ed_close').addEventListener('click', () => { m.style.display = 'none'; });
-    m.querySelector('#i4_ed_del').addEventListener('click', () => deletePoint(root, seq));
-    m.querySelector('#i4_ed_prev').addEventListener('click', () => { if (seq > 1) { saveEditor(root, 'silent'); openEditor(root, seq - 1); } });
-    m.querySelector('#i4_ed_next').addEventListener('click', () => { if (seq < s.tags.length) { saveEditor(root, 'silent'); openEditor(root, seq + 1); } });
-    m.querySelector('#i4_ed_unset').addEventListener('click', () => {
-        saveEditor(root, 'silent');
-        const s2 = curSlot();
-        let n = -1;
-        for (let q = seq + 1; q <= s2.tags.length && n < 0; q++) if (!noteText(s2.tags[q - 1])) n = q;
-        for (let q = 1; q <= s2.tags.length && n < 0; q++) if (!noteText(s2.tags[q - 1])) n = q;
-        if (n > 0) openEditor(root, n); else { m.style.display = 'none'; stat(root, '✅ 所有点均已写说明'); }
-    });
-}
-function writeEditorBack(root) {
-    const s = curSlot();
-    const seq = editSeq;
-    const t = s.tags[seq - 1];
-    if (!t) return seq;
-    const note = root.querySelector('#i4_ed_note').value.trim();
-    const words = Math.min(WORD_MAX, Math.max(0, Number(root.querySelector('#i4_ed_words').value) || 0));
-    const content = (words ? `扩${words}字` : '') + (note ? (words ? ';' : '') + note : '');
-    s.sourceText = s.sourceText.slice(0, t.pos) + `<<注入${seq}${content ? '|' + content : ''}>>` + s.sourceText.slice(t.pos + t.len);
-    s.tags = parseTags(s.sourceText);
-    s.lastParse = s.sourceText;
-    save();
-    return seq;
-}
-function saveEditor(root, mode) {
-    const seq = writeEditorBack(root);
-    renderMap(root); renderPoints(root); renderPreview(root);
-    const m = root.querySelector('#i4_modal');
-    if (mode === 'silent') return;
-    if (mode === 'next') {
-        const s = curSlot();
-        if (seq < s.tags.length) { openEditor(root, seq + 1); return; }
-        stat(root, '✅ 已到最后一个点');
-    } else stat(root, `✅ 注入点${seq}说明已保存`);
-    m.style.display = 'none';
-}
-function deletePoint(root, seq) {
-    const s = curSlot();
-    const t = s.tags[seq - 1];
-    if (!t) return;
-    if (!confirm(`删除注入点${seq}? 其后的点将重新编号, 本方案已生成结果会因编号变化失效并清空。`)) return;
-    s.sourceText = s.sourceText.slice(0, t.pos) + s.sourceText.slice(t.pos + t.len);
-    s.tags = parseTags(s.sourceText);
-    s.lastParse = s.sourceText;
-    s.results = {}; s.assembled = '';
-    save();
-    root.querySelector('#i4_modal').style.display = 'none';
-    renderAll(root);
-    stat(root, `✅ 已删除注入点(原第${seq}点), 现共${s.tags.length}点, 结果已清空`);
-}
-
 /* ================= 执行引擎 ================= */
 function computeQian(s, firstSeq) {
     for (let q = firstSeq - 1; q >= 1; q--) {
         const r = s.results[q];
-        if (r && r.status === 'ok') return (q === firstSeq - 1) ? (r.text.length > 300 ? r.text.slice(-300) : r.text) : tailSentences(r.text);
+        if (r && r.status === 'ok' && r.text) return (q === firstSeq - 1) ? (r.text.length > 300 ? r.text.slice(-300) : r.text) : tailSentences(r.text);
     }
     return '';
 }
@@ -682,7 +772,6 @@ async function runBatch(root, idx, b, batchNo) {
         : [['masked-soft', '掩码soft'], ['masked-hard', '掩码hard'], ['plain', '明文']];
     const heavy = tags.some(t => tagWords(t, s.params.defWords) >= 2000);
     const heavyLine = heavy ? '\n【长扩写指令】本批含大扩写点: 其内部需有完整小弧线(进入→铺垫→升级→小顶或波折→收), 分段落书写, 禁止流水账匀速推进。\n' : '';
-    let lastRaw = '';
     for (const [attempt, label] of attempts) {
         let feedback = '';
         for (let t2 = 0; t2 < 2; t2++) {
@@ -718,12 +807,11 @@ POV: ${(L1.pov) || '第三人称'}｜标签: ${(L1.tags || []).join('/')}
 例句:
 ${SA}
 ${AT ? `【可用玩法参考·代号】(灵感保底, 总要求优先)\n${AT}\n` : ''}【输出要求】
-输出=替换后的完整窗口全文: 从窗口第一句到最后一句, 约${b.output}字; NSFW细节保真(动作序列/身体反应/语言触发全展开, 衣物装饰除外); 保留衣物状态学; 不加任何解释、标题或分隔符; 输出中不得改动窗口内任何原文与未批标签。${heavyLine}
+输出=替换后的完整窗口全文: 从窗口第一句到最后一句, 约${b.output}字; 每个<<注入N>>必须被替换为对应扩写内容, 不得丢弃标签、不得原样保留标签; NSFW细节保真(动作序列/身体反应/语言触发全展开, 衣物装饰除外); 保留衣物状态学; 不加任何解释、标题或分隔符; 窗口内其他原文逐字保留。${heavyLine}
 ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】全文中的代号原样保留, 禁止替换成露骨词汇, 禁止翻译/改写/增删代号——程序本地自动还原。代号书写不得降低细节密度。\n\n` : ''}`;
             try {
                 if (t2 === 0 && c.cur === idx) stat(root, `📨 批${batchNo}请求已发出(${label}), 等待首字节…`);
                 const raw = await llm(prompt, { label: `I4·${s.name}·批${batchNo}·${label}` });
-                lastRaw = raw || '';
                 if (isRefusal(raw)) { if (c.cur === idx) stat(root, `批${batchNo}${label}被拦截, 换下一档…`); break; }
                 const outM = (raw || '').trim();
                 if (!outM) { if (c.cur === idx) stat(root, `批${batchNo}${label}空返回, 换下一档…`); break; }
@@ -732,19 +820,34 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
                     const expsU = v.exps.map(x => unmaskText(x || '', map));
                     const notes = [];
                     if (expsU[0]) notes.push(`剔除文首游离${expsU[0].length}字`);
-                    if (v.tail && segs[segs.length - 1]) notes.push(`剔除文末游离${v.tail.length}字`);
+                    let tailText = unmaskText(v.tail || '', map);
+                    if (tailText && !segs[segs.length - 1]) { expsU[expsU.length - 1] = (expsU[expsU.length - 1] || '') + tailText; tailText = ''; }
+                    else if (tailText) notes.push(`剔除文末游离${tailText.length}字`);
+                    const problems = [];
                     const shortPts = [];
+                    const outResults = {};
                     tags.forEach((t, i) => {
                         const exp = expsU[i + 1] || '';
+                        const mergedCont = !exp && i + 1 < tags.length && segs[i + 1] === '';
                         const tw = tagWords(t, s.params.defWords);
+                        if (mergedCont) {
+                            outResults[t.seq] = { text: '', attempt: label, status: 'ok', merged: tags[i + 1].seq, note: `与注入${tags[i + 1].seq}相邻, 内容并入其扩写`, ts: Date.now() };
+                            return;
+                        }
+                        if (!exp) { problems.push(`注入${t.seq}扩写为空(标签被丢弃)`); return; }
+                        if (/<<\s*注入/.test(exp)) { problems.push(`注入${t.seq}处仍残留标签未替换`); return; }
                         if (exp.length < tw * 0.4) shortPts.push(`注入${t.seq}(${exp.length}/${tw}字)`);
                         const echo = dupRatio(exp, (segs[i] || '') + (segs[i + 1] || ''));
                         if (echo > ECHO_THRESHOLD) notes.push(`注入${t.seq}疑似复述原文(${Math.round(echo * 100)}%)`);
+                        outResults[t.seq] = { text: exp, attempt: label, status: 'ok', note: '', ts: Date.now() };
                     });
+                    if (problems.length) {
+                        if (t2 === 0) { feedback = `${problems.join('；')}。必须把每个<<注入N>>标签原位替换为对应扩写内容: 不得丢弃标签、不得原样保留标签。`; continue; }
+                        if (c.cur === idx) stat(root, `批${batchNo}${label}: ${problems[0]}…换下一档`);
+                        break;
+                    }
                     if (shortPts.length && t2 === 0) { feedback = `以下扩写点过短: ${shortPts.join(', ')}。按各自目标字数与质量要求重写, 不得缩水。`; continue; }
-                    tags.forEach((t, i) => {
-                        s.results[t.seq] = { text: expsU[i + 1] || '', attempt: label, status: 'ok', note: notes.join('；'), ts: Date.now() };
-                    });
+                    Object.assign(s.results, outResults);
                     rebuildAssembled(s);
                     save();
                     if (c.cur === idx) stat(root, `✅ 批${batchNo}完成(${label})${notes.length ? '｜' + notes.join('；') : ''}`);
@@ -759,6 +862,8 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
             }
         }
     }
+    tags.forEach(t => { if (!isDone(s, t.seq)) s.results[t.seq] = { text: '', attempt: label || '', status: 'failed', note: '全部档位失败或被拦截', ts: Date.now() }; });
+    save();
     return 'fail';
 }
 
@@ -775,7 +880,7 @@ async function executeSlot(root, idx, plan, range) {
             if (c.cur === idx) { stat(root, `运行中·${CURBATCH[idx]}·准备中…`); setBar(root, bi / plan.length); renderBatches(root); }
             const r = await runBatch(root, idx, b, bi + 1);
             if (r === 'ok') { ok++; b.status = 'ok'; } else { fail++; b.status = 'fail'; }
-            plan.forEach(x => { x.seqs.forEach(q => { const rr = s.results[q]; if (rr && rr.status === 'ok') words += rr.text.length; }); });
+            b.seqs.forEach(q => { const rr = s.results[q]; if (rr && rr.status === 'ok') words += rr.text.length; });
             save();
             if (c.cur === idx) { renderBatches(root); setBar(root, (bi + 1) / plan.length); }
         }
@@ -792,7 +897,7 @@ async function executeSlot(root, idx, plan, range) {
         else if (c.cur === idx && confirm(`方案「${s.name}」三个版本槽均已📌锁定。覆盖版本1?（取消=结果仅保留在批次结果中, 不入版本槽）`)) vIdx = 0;
         if (vIdx >= 0) {
             const exps = {}; let w = 0;
-            s.tags.forEach(t => { const r = s.results[t.seq]; if (r && r.status === 'ok') { exps[t.seq] = r.text; w += r.text.length; } });
+            s.tags.forEach(t => { const r = s.results[t.seq]; if (r && r.status === 'ok' && r.text) { exps[t.seq] = r.text; w += r.text.length; } });
             s.versions[vIdx] = { ts: Date.now(), pin: false, req: s.req, range: `${range.from}~${range.to}`, params: JSON.parse(JSON.stringify(s.params)), exps, assembled: s.assembled, words: w, ok, fail, total: plan.reduce((a, b) => a + b.seqs.length, 0) };
             s.viewV = vIdx;
         }
@@ -800,7 +905,7 @@ async function executeSlot(root, idx, plan, range) {
     save();
     if (c.cur === idx) {
         renderBatches(root); renderVersions(root); renderOut(root);
-        report(root, `${aborted ? '⏹ 已中止' : '✅ 本方案成稿结束'}: 成功${ok}批 失败${fail}批｜生成${words}字${vIdx >= 0 ? `｜已存入结果${vIdx + 1}` : ''}${ok < plan.length && fail > 0 ? '｜失败批可在本批次表单独重试' : ''}`);
+        report(root, `${aborted ? '⏹ 已中止' : '✅ 本方案成稿结束'}: 成功${ok}批 失败${fail}批｜生成${words}字${vIdx >= 0 ? `｜已存入结果${vIdx + 1}` : ''}${fail > 0 ? '｜失败批可单独重试' : ''}`);
     }
 }
 function report(root, m) { stat(root, m); const el = root.querySelector('#i4_report'); if (el) el.textContent = m; }
@@ -837,7 +942,7 @@ function submitCurrent(root) {
     if (RUNNING.size >= limit) {
         WAITING.push({ idx, plan, range });
         renderStrip();
-        stat(root, `⏸ 并发已满(${RUNNING.size}个在跑), 本方案已排队(第${WAITING.length}位), 前面完成会自动开始`);
+        stat(root, `⏸ 并发已满(${RUNNING.size}个在跑), 本方案已排队(第${WAITING.length}位), 前面完成自动开始`);
         return;
     }
     startRun(idx, plan, range);
@@ -857,13 +962,13 @@ async function retryBatch(root, i) {
         if (r === 'ok' && vs.length) {
             const v = vs[vs.length - 1];
             const exps = {}; let w = 0;
-            s.tags.forEach(t => { const rr = s.results[t.seq]; if (rr && rr.status === 'ok') { exps[t.seq] = rr.text; w += rr.text.length; } });
+            s.tags.forEach(t => { const rr = s.results[t.seq]; if (rr && rr.status === 'ok' && rr.text) { exps[t.seq] = rr.text; w += rr.text.length; } });
             v.exps = exps; v.assembled = s.assembled; v.words = w;
             s.runlog.push({ ts: Date.now(), retry: `批${i + 1}`, result: r });
         }
         save();
         renderBatches(root); renderVersions(root); renderOut(root);
-        stat(root, r === 'ok' ? `✅ 批${i + 1}重试成功, 最新版本已更新` : `❌ 批${i + 1}重试仍失败, 可再试或调整该点说明`);
+        stat(root, r === 'ok' ? `✅ 批${i + 1}重试成功, 最新版本已更新` : `❌ 批${i + 1}重试仍失败, 可调整该点说明后再试`);
     } finally {
         RUNNING.delete(idx);
         renderStrip();
@@ -871,104 +976,144 @@ async function retryBatch(root, i) {
 }
 
 /* ================= UI ================= */
-const CSS4 = `.i4-strip{display:flex;gap:6px;flex-wrap:wrap;font-size:12px;margin-bottom:6px}
-.i4-strip-item{border:1px solid var(--SmartThemeBorderColor,#444);border-radius:6px;padding:2px 8px}
+const CSS4 = `.i4-strip{display:flex;gap:4px;flex-wrap:wrap;font-size:11px;margin-bottom:4px}
+.i4-strip-item{border:1px solid var(--SmartThemeBorderColor,#444);border-radius:6px;padding:1px 6px}
 .i4-strip-item.run{border-color:#c8a24a;color:#e7c877}
-.i4-chip{display:inline-block;background:#3b2f63;color:#dcd6ff;border:1px solid #6b5ba8;border-radius:10px;padding:0 8px;margin:0 2px;cursor:pointer;font-size:12px}
+.i4-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.i4-row>*{flex:0 0 auto}
+.i4-num{width:64px}
+.i4-sel{max-width:180px}
+.i4-btn{padding:5px 10px}
+.i4-btn.primary{flex:1 1 auto;text-align:center}
+.i4-pagetitle{font-weight:700;cursor:pointer;min-width:120px}
+.i4-chip{display:inline-block;background:#3b2f63;color:#dcd6ff;border:1px solid #6b5ba8;border-radius:10px;padding:0 8px;margin:1px 2px;cursor:pointer;font-size:12px;user-select:none;-webkit-user-select:none}
 .i4-chip.empty{background:#2a2d33;color:#9aa0a8;border-color:#3a3f47}
 .i4-chip.on{background:#5b4bb0;color:#fff}
-.i4-modal{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:1001}
-.i4-box{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:min(540px,94vw);max-height:86vh;overflow:auto;background:#17181c;color:#e5e7eb;border:1px solid #2c2e34;border-radius:12px;padding:14px;z-index:1002;font-size:13px}
-.i4-box label{display:block;margin-top:8px;font-weight:600}
-.i4-box h3{margin:0 0 6px}`;
+.i4-chip.delsel{background:#8a2b2b;color:#ffd6d6;border-color:#c76a6a}
+.i4-map{max-height:320px;overflow:auto;border:1px solid #2c2e34;border-radius:6px;padding:8px;line-height:2;font-size:13px}
+.i4-delbar{background:#4a1f1f;border:1px solid #a33;border-radius:6px;padding:4px 8px;margin-bottom:6px;font-size:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.i4-edpanel{border:1px solid #6b5ba8;border-radius:8px;padding:10px;margin-top:8px;background:#1d1a2b}
+.i4-edpanel label{display:block;margin-top:6px;font-weight:600;font-size:12px}
+.i4-edhead{display:flex;justify-content:space-between;align-items:center;font-weight:700}
+details.i4-sec{border:1px solid #2c2e34;border-radius:8px;padding:6px 10px;margin-top:8px}
+details.i4-sec summary{cursor:pointer;font-weight:700}
+.i4-boxed{border:1px solid #2c2e34;border-radius:8px;padding:6px 10px;margin-top:8px}`;
 
 export function html() {
     return `
   <div id="i4_strip" class="i4-strip"></div>
-  <div class="ns-row">
-    <span style="flex:0 0 auto"><button id="i4_prev" class="menu_button" style="flex:0 0 60px">◀</button> <button id="i4_next" class="menu_button" style="flex:0 0 60px">▶</button></span>
-    <span><div id="i4_page" style="font-weight:700"></div></span>
-    <span style="flex:0 0 auto">同时运行<select id="i4_conc"><option value="0">不限</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></span>
-    <span style="flex:0 0 auto" id="i4_saved"></span>
+  <div class="i4-row">
+    <button id="i4_prev" class="menu_button i4-btn">◀</button>
+    <div id="i4_page" class="i4-pagetitle" title="点击重命名方案">方案 1/3</div>
+    <button id="i4_next" class="menu_button i4-btn">▶</button>
+    <span style="flex:1"></span>
+    <span style="font-size:11px;opacity:.8">同时运行</span>
+    <select id="i4_conc" class="i4-sel"><option value="0">不限</option><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
   </div>
-  <div class="ne-status">每页一个独立方案(源文本+打标+总要求+结果), 三页可同时运行; 点说明=该点最高指令(与总要求同级)。所有输入自动保存。</div>
-  <label>① 源文本</label>
-  <div class="ne-buttons">
-    <button id="i4_load" class="menu_button">📄 载入S1全文</button>
-    <label class="menu_button" style="cursor:pointer">📂 从文件载入<input id="i4_file" type="file" accept=".txt,.md" style="display:none"></label>
-    <button id="i4_ins" class="menu_button">➕ 光标处插标签</button>
-    <button id="i4_norm" class="menu_button">🧽 规范化</button>
-    <button id="i4_rename" class="menu_button">✏ 重命名方案</button>
+  <div id="i4_saved" style="font-size:11px;opacity:.7;text-align:right"></div>
+  <div class="ne-status">每页一个独立方案, 三页可同时运行; 点说明=该点最高指令(与总要求同级)。全部输入自动保存。点图: 单击编辑·长按删除; 文本: 点标签内也可编辑。</div>
+
+  <details class="i4-sec" open>
+    <summary>① 源文本与标签</summary>
+    <div class="i4-row">
+      <button id="i4_load" class="menu_button i4-btn">📄S1</button>
+      <label class="menu_button i4-btn" style="cursor:pointer">📂文件<input id="i4_file" type="file" accept=".txt,.md" style="display:none"></label>
+      <button id="i4_ins" class="menu_button i4-btn">➕插标</button>
+      <button id="i4_delcaret" class="menu_button i4-btn">🗑删标</button>
+      <button id="i4_norm" class="menu_button i4-btn">🧽规范</button>
+      <button id="i4_undo" class="menu_button i4-btn">↩撤销</button>
+    </div>
+    <div class="i4-row">
+      <button id="i4_m_txt" class="menu_button i4-btn">✏文本</button>
+      <button id="i4_m_map" class="menu_button i4-btn">🎯点图</button>
+      <span style="font-size:11px;opacity:.7">文本模式: 点标签内也可唤起编辑面板</span>
+    </div>
+    <textarea id="i4_src" class="text_pole textarea_compact" rows="10" placeholder="粘贴或载入原文, 在想加密的位置放 <<注入1>> <<注入2>> …"></textarea>
+    <div id="i4_map" class="i4-map" style="display:none"></div>
+    <div id="i4_edpanel" style="display:none"></div>
+  </details>
+
+  <details class="i4-sec">
+    <summary>② 智能打标器（密度检测零token; 打标覆盖现有标签与结果）</summary>
+    <div class="i4-row">
+      <span>策略</span><select id="i4_strategy" class="i4-sel"><option value="uniform">均匀</option><option value="follow">跟随原文密度</option><option value="fill">填充密度(低密区写新剧情)</option><option value="random">随机</option></select>
+      <span>数量</span><input id="i4_count" type="number" class="i4-num" value="10" min="1" max="200">
+      <span>间距</span><select id="i4_spacing" class="i4-sel"><option>0</option><option>20</option><option>50</option><option selected>100</option><option>300</option></select>
+    </div>
+    <div class="i4-row">
+      <span>填充加成</span><select id="i4_bonus" class="i4-sel"><option value="0">不加成</option><option value="50">+50%</option><option value="100">+100%</option><option value="200">+200%</option><option value="custom">自定义</option></select><input id="i4_bonus_c" type="number" class="i4-num" value="150" min="0" max="500" style="display:none" placeholder="0~500">%
+      <span>密度窗口</span><select id="i4_window" class="i4-sel"><option>250</option><option selected>500</option><option>1000</option><option>2000</option><option>5000</option><option value="custom">自定义</option></select><input id="i4_window_c" type="number" class="i4-num" value="800" min="100" max="5000" style="display:none" placeholder="100~5000">字
+    </div>
+    <div class="i4-row">
+      <span>每点字数</span><select id="i4_pw" class="i4-sel"><option>300</option><option>600</option><option>1000</option><option value="custom">自定义</option></select><input id="i4_pw_c" type="number" class="i4-num" min="50" max="5000" style="display:none">
+      <button id="i4_tag" class="menu_button i4-btn">🎲 智能打标</button>
+    </div>
+    <div id="i4_density" class="ne-status"></div>
+  </details>
+
+  <details class="i4-sec">
+    <summary>③ 点表（✕删点·结果平移保留）</summary>
+    <div class="i4-row">
+      <button id="i4_parse" class="menu_button i4-btn">🔍解析标签</button>
+      <span>过滤</span><select id="i4_filter" class="i4-sel"><option value="all">全部</option><option value="nonote">未写说明</option><option value="undone">未生成</option><option value="done">已生成</option><option value="warn">有警告</option></select>
+      <span>跳到</span><input id="i4_jump" type="number" class="i4-num" value="1" min="1">
+    </div>
+    <div id="i4_points" class="ne-status">（未解析）</div>
+  </details>
+
+  <div class="i4-boxed">
+    <div style="font-weight:700">④ 总要求（全局剧情/弧线/癖好/禁忌）与区间状态补充</div>
+    <textarea id="i4_req" class="text_pole textarea_compact" rows="4" placeholder="例: 本段剧情女主从被动到主动; 行为加入舌吻与手的渐进; 癖好偏好: 羞耻感、耳语; 禁止道具"></textarea>
+    <textarea id="i4_rn" class="text_pole textarea_compact" rows="2" placeholder="区间状态补充(可选, 随每批注入): 例: 本区间衣物已褪至腰间, 两人移至沙发"></textarea>
   </div>
-  <div class="ne-buttons">
-    <button id="i4_m_txt" class="menu_button">✏ 文本模式</button>
-    <button id="i4_m_map" class="menu_button">🎯 点图模式(点击标签编辑)</button>
+
+  <div class="i4-boxed">
+    <div style="font-weight:700">⑤ 范围与批次</div>
+    <div class="i4-row">
+      <span>起</span><input id="i4_from" type="number" class="i4-num" min="1" value="1">
+      <span>止</span><input id="i4_to" type="number" class="i4-num" min="1">
+      <span>批</span><select id="i4_batch" class="i4-sel"><option>1</option><option selected>3</option><option>5</option><option>10</option><option value="0">全部一次</option></select>
+      <span>模式</span><select id="i4_gen" class="i4-sel"><option value="masked">掩码直写</option><option value="plain">明文直写</option></select>
+    </div>
+    <div class="i4-row">
+      <label style="font-size:12px;display:flex;gap:4px;align-items:center">跳过已完成<input id="i4_skip" type="checkbox" checked></label>
+      <label style="font-size:12px;display:flex;gap:4px;align-items:center">原子参考<input id="i4_atoms" type="checkbox"></label>
+      <button id="i4_all" class="menu_button i4-btn">全部</button>
+      <button id="i4_undone" class="menu_button i4-btn">仅未完成</button>
+    </div>
+    <div id="i4_preview" class="ne-status"></div>
+    <div class="i4-row">
+      <button id="i4_go" class="menu_button i4-btn primary">🚀 成稿（仅本方案）</button>
+      <button id="i4_abort" class="menu_button i4-btn" disabled>⏹中止</button>
+    </div>
+    <div class="ne-progress"><div id="i4_bar" class="ne-progress-bar"></div></div>
+    <div id="i4_stat" class="ne-status">就绪</div>
+    <div id="i4_report" class="ne-status"></div>
   </div>
-  <textarea id="i4_src" class="text_pole textarea_compact" rows="10" placeholder="粘贴或载入原文, 在想加密的位置放 <<注入1>> <<注入2>> …"></textarea>
-  <div id="i4_map" class="ne-status" style="display:none;max-height:320px;overflow:auto;border:1px solid #2c2e34;border-radius:6px;padding:8px;line-height:2"></div>
-  <label>② 智能打标器（密度检测零token; 打标会清空现有标签与结果）</label>
-  <div class="ns-row">
-    <span>策略<select id="i4_strategy"><option value="uniform">均匀</option><option value="follow">跟随原文密度</option><option value="fill">填充密度(低密区写新剧情)</option><option value="random">随机</option></select></span>
-    <span>数量<input id="i4_count" type="number" value="10" min="1" max="200"></span>
-    <span>最小间距<select id="i4_spacing"><option>0</option><option>20</option><option>50</option><option selected>100</option><option>300</option></select></span>
-  </div>
-  <div class="ns-row">
-    <span>填充点加成<select id="i4_bonus"><option value="0">不加成</option><option value="50">+50%</option><option value="100">+100%</option><option value="200">+200%</option><option value="custom">自定义</option></select><input id="i4_bonus_c" type="number" value="150" min="0" max="500" style="display:none" placeholder="0~500">%</span>
-    <span>密度窗口<select id="i4_window"><option>250</option><option selected>500</option><option>1000</option><option>2000</option><option>5000</option><option value="custom">自定义</option></select><input id="i4_window_c" type="number" value="800" min="100" max="5000" style="display:none" placeholder="100~5000">字</span>
-    <span>每点默认字数<select id="i4_pw"><option>300</option><option>600</option><option>1000</option><option value="custom">自定义</option></select><input id="i4_pw_c" type="number" min="50" max="5000" style="display:none"></span>
-  </div>
-  <div class="ne-buttons"><button id="i4_tag" class="menu_button">🎲 智能打标</button></div>
-  <div id="i4_density" class="ne-status"></div>
-  <label>③ 解析与点表</label>
-  <div class="ns-row">
-    <button id="i4_parse" class="menu_button" style="flex:0 0 140px">🔍 解析标签</button>
-    <span>过滤<select id="i4_filter"><option value="all">全部</option><option value="nonote">未写说明</option><option value="undone">未生成</option><option value="done">已生成</option><option value="warn">有警告</option></select></span>
-    <span>跳到点<input id="i4_jump" type="number" min="1" value="1"></span>
-  </div>
-  <div id="i4_points" class="ne-status">（未解析）</div>
-  <label>④ 总要求（全局剧情/弧线/癖好/禁忌）与区间状态补充</label>
-  <textarea id="i4_req" class="text_pole textarea_compact" rows="4" placeholder="例: 本段剧情女主从被动到主动; 行为加入舌吻与手的渐进; 癖好偏好: 羞耻感、耳语; 禁止道具"></textarea>
-  <textarea id="i4_rn" class="text_pole textarea_compact" rows="2" placeholder="区间状态补充(可选, 随每批注入): 例: 本区间衣物已褪至腰间, 两人移至沙发"></textarea>
-  <label>⑤ 范围与批次</label>
-  <div class="ns-row">
-    <span>起<input id="i4_from" type="number" min="1" value="1"></span>
-    <span>止<input id="i4_to" type="number" min="1"></span>
-    <span>批大小<select id="i4_batch"><option>1</option><option selected>3</option><option>5</option><option>10</option><option value="0">全部一次</option></select></span>
-    <span>生成模式<select id="i4_gen"><option value="masked">掩码直写</option><option value="plain">明文直写</option></select></span>
-  </div>
-  <div class="ns-row">
-    <span>☐ 跳过已完成<input id="i4_skip" type="checkbox" checked></span>
-    <span>☐ 附带原子参考<input id="i4_atoms" type="checkbox"></span>
-    <span><button id="i4_all" class="menu_button" style="flex:0 0 90px">[全部]</button> <button id="i4_undone" class="menu_button" style="flex:0 0 110px">[仅未完成]</button></span>
-  </div>
-  <div id="i4_preview" class="ne-status"></div>
-  <div class="ne-buttons">
-    <button id="i4_go" class="menu_button">🚀 成稿（仅本方案）</button>
-    <button id="i4_abort" class="menu_button" disabled>⏹ 中止本方案</button>
-  </div>
-  <div class="ne-progress"><div id="i4_bar" class="ne-progress-bar"></div></div>
-  <div id="i4_stat" class="ne-status">就绪</div>
-  <div id="i4_report" class="ne-status"></div>
-  <label>⑥ 批次状态（失败批可单独重试）</label>
-  <div id="i4_batches" class="ne-status">（未运行）</div>
-  <label>⑦ 结果版本槽（每次成稿自动存一版, 📌锁定防覆盖）</label>
-  <div id="i4_vtabs" class="ne-status"></div>
-  <div id="i4_vinfo" class="ne-status"></div>
-  <div class="ns-row">
-    <span>视图<select id="i4_view"><option value="full">完整全文</option><option value="only">只看扩写(按上方范围过滤)</option><option value="marked">原文+标记</option></select></span>
-  </div>
-  <textarea id="i4_out" class="text_pole textarea_compact" rows="12"></textarea>
-  <div class="ne-buttons">
-    <button id="i4_copy" class="menu_button">📋 复制</button>
-    <button id="i4_dl_txt" class="menu_button">⬇ 成稿txt</button>
-    <button id="i4_dl_exps" class="menu_button">⬇ 只看扩写txt</button>
-    <button id="i4_dl_json" class="menu_button">⬇ 方案档案JSON</button>
-    <button id="i4_clear" class="menu_button" style="border-color:#a33;color:#e77;">🧹 清空本方案</button>
-  </div>
-  <div id="i4_modal" class="i4-modal" style="display:none"></div>`;
+
+  <details class="i4-sec">
+    <summary>⑥ 批次状态（失败批可单独重试）</summary>
+    <div id="i4_batches" class="ne-status">（未运行）</div>
+  </details>
+
+  <div class="i4-boxed">
+    <div style="font-weight:700">⑦ 结果版本槽（每次成稿自动存一版, 📌锁定防覆盖）</div>
+    <div id="i4_vtabs" class="ne-status"></div>
+    <div id="i4_vinfo" class="ne-status"></div>
+    <div class="i4-row">
+      <span>视图</span><select id="i4_view" class="i4-sel"><option value="full">完整全文</option><option value="only">只看扩写(按上方范围)</option><option value="marked">原文+标记</option></select>
+    </div>
+    <textarea id="i4_out" class="text_pole textarea_compact" rows="12"></textarea>
+    <div class="i4-row">
+      <button id="i4_copy" class="menu_button i4-btn">📋复制</button>
+      <button id="i4_dl_txt" class="menu_button i4-btn">⬇成稿</button>
+      <button id="i4_dl_exps" class="menu_button i4-btn">⬇扩写</button>
+      <button id="i4_dl_json" class="menu_button i4-btn">⬇档案</button>
+      <button id="i4_clear" class="menu_button i4-btn" style="border-color:#a33;color:#e77">🧹清空</button>
+    </div>
+  </div>`;
 }
 
-let MROOT_DECL;
 export function mount(root) {
     MROOT = root;
     document.head.insertAdjacentHTML('beforeend', `<style>${CSS4}</style>`);
@@ -979,7 +1124,7 @@ export function mount(root) {
     root.querySelector('#i4_conc').addEventListener('change', (ev) => { cfg().settings.maxConc = Number(ev.target.value) || 0; save(); });
     root.querySelector('#i4_prev').addEventListener('click', () => { cfg().cur = (cfg().cur + 2) % 3; renderAll(root); });
     root.querySelector('#i4_next').addEventListener('click', () => { cfg().cur = (cfg().cur + 1) % 3; renderAll(root); });
-    root.querySelector('#i4_rename').addEventListener('click', () => {
+    root.querySelector('#i4_page').addEventListener('click', () => {
         const s = curSlot();
         const n = prompt('方案名称:', s.name);
         if (n) { s.name = n.trim() || s.name; save(); renderAll(root); renderStrip(); }
@@ -988,7 +1133,8 @@ export function mount(root) {
     root.querySelector('#i4_load').addEventListener('click', () => {
         const s = curSlot();
         const t = project().artifacts.s1_text || '';
-        if (!t) { stat(root, '❌ S1全文未载入: 先到 A·解析 面板导入, 或用「从文件载入」'); return; }
+        if (!t) { stat(root, '❌ S1全文未载入: 先到 A·解析 面板导入, 或用「📂文件」'); return; }
+        pushUndo(root);
         s.sourceText = t; s.tags = []; s.lastParse = ''; s.results = {}; s.assembled = ''; s.range = { from: 1, to: 0 };
         save(); renderAll(root);
         stat(root, `✅ 已载入${t.length}字。请打标或粘贴已含标签的文本后「解析标签」`);
@@ -996,45 +1142,72 @@ export function mount(root) {
     root.querySelector('#i4_file').addEventListener('change', async (ev) => {
         const f = ev.target.files[0]; if (!f) return;
         const s = curSlot();
+        pushUndo(root);
         s.sourceText = await readSmart(f);
         s.tags = []; s.lastParse = ''; s.results = {}; s.assembled = ''; s.range = { from: 1, to: 0 };
         save(); renderAll(root);
         stat(root, `✅ 已载入「${f.name}」共${s.sourceText.length}字`);
     });
     root.querySelector('#i4_ins').addEventListener('click', () => {
-        if (MODE !== 'txt') { stat(root, '⚠ 请切换到文本模式后插入标签'); return; }
+        if (MODE !== 'txt') { stat(root, '⚠ 切到文本模式后插入'); return; }
         const s = curSlot();
         const ta = root.querySelector('#i4_src');
         s.sourceText = ta.value;
-        const n = parseTags(s.sourceText).length + 1;
-        const pos = ta.selectionStart ?? s.sourceText.length;
-        const end = ta.selectionEnd ?? pos;
+        const insertPos = ta.selectionStart ?? s.sourceText.length;
+        const end = ta.selectionEnd ?? insertPos;
+        if (insertPos < 10 || insertPos > s.sourceText.length - 10) { stat(root, '⚠ 光标距文首/文尾过近, 建议挪到文中段再插'); }
+        pushUndo(root);
+        const nr = {};
+        s.tags.forEach(t => { const r = s.results[t.seq]; if (!r) return; nr[t.pos < insertPos ? t.seq : t.seq + 1] = r; });
+        s.results = nr;
+        const n = s.tags.filter(t => t.pos < insertPos).length + 1;
         const tag = `<<注入${n}>>`;
-        s.sourceText = s.sourceText.slice(0, pos) + tag + s.sourceText.slice(end);
-        ta.value = s.sourceText;
-        save(); autoSave(root);
-        const np = pos + tag.length;
-        ta.focus(); ta.setSelectionRange(np, np);
-        stat(root, `✅ 已插入 ${tag}（当前${n}个点, 记得「解析标签」）`);
+        s.sourceText = s.sourceText.slice(0, insertPos) + tag + s.sourceText.slice(Math.max(insertPos, end));
+        s.tags = parseTags(s.sourceText);
+        s.lastParse = s.sourceText;
+        save(); renderAll(root);
+        ta.value = s.sourceText; ta.focus(); ta.setSelectionRange(insertPos + tag.length, insertPos + tag.length);
+        stat(root, `✅ 已插入 ${tag}（当前${s.tags.length}点; 后续点编号+1, 结果已平移）`);
+    });
+    root.querySelector('#i4_delcaret').addEventListener('click', () => {
+        const s = curSlot();
+        const ta = root.querySelector('#i4_src');
+        const pos = ta.selectionStart ?? -1;
+        const t = s.tags.find(x => pos >= x.pos && pos <= x.pos + x.len);
+        if (!t) { stat(root, '❌ 光标不在任何标签内(把光标点进 <<注入N>> 里再删)'); return; }
+        const n = deletePoints(root, new Set([t.seq]));
+        stat(root, `✅ 已删除${n}个标签, 可 ↩ 撤销`);
     });
     root.querySelector('#i4_norm').addEventListener('click', () => {
         const s = curSlot();
         s.sourceText = root.querySelector('#i4_src').value;
         const tags = parseTags(s.sourceText);
         if (!tags.length) { stat(root, '❌ 未发现可识别的标签'); return; }
+        pushUndo(root);
         s.sourceText = normalizeTags(s.sourceText);
         root.querySelector('#i4_src').value = s.sourceText;
+        s.tags = parseTags(s.sourceText);
         s.lastParse = s.sourceText;
         save(); renderAll(root);
         stat(root, `✅ 已规范化${tags.length}个标签并重编号`);
     });
+    root.querySelector('#i4_undo').addEventListener('click', () => undoSlot(root));
     root.querySelector('#i4_m_txt').addEventListener('click', () => { MODE = 'txt'; renderAll(root); });
     root.querySelector('#i4_m_map').addEventListener('click', () => {
         const s = curSlot();
-        if (s.sourceText !== s.lastParse) { stat(root, '⚠ 文本有改动未解析, 点图按上次解析显示; 建议先「解析标签」'); }
+        if (s.sourceText !== s.lastParse) stat(root, '⚠ 文本有改动未解析, 点图按上次解析显示; 建议先「解析标签」');
         MODE = 'map'; renderAll(root);
     });
     root.querySelector('#i4_src').addEventListener('input', () => { curSlot().sourceText = root.querySelector('#i4_src').value; autoSave(root); });
+    root.querySelector('#i4_src').addEventListener('click', () => {
+        if (MODE !== 'txt') return;
+        const s = curSlot(); if (!s.tags.length) return;
+        const ta = root.querySelector('#i4_src');
+        const pos = ta.selectionStart ?? -1;
+        if (pos < 0) return;
+        const t = s.tags.find(x => pos >= x.pos - 3 && pos <= x.pos + x.len + 3);
+        if (t) openEditor(root, t.seq);
+    });
 
     root.querySelector('#i4_strategy').addEventListener('change', (ev) => { curSlot().tagger.strategy = ev.target.value; save(); });
     root.querySelector('#i4_count').addEventListener('change', (ev) => { curSlot().tagger.count = Math.max(1, Math.min(200, Number(ev.target.value) || 10)); save(); });
@@ -1097,7 +1270,7 @@ export function mount(root) {
         root.querySelector('#i4_from').value = 1; root.querySelector('#i4_to').value = s.tags.length;
         root.querySelector('#i4_skip').checked = true; s.params.skipDone = true;
         s.range = { from: 1, to: s.tags.length }; save(); renderPreview(root);
-        stat(root, '✅ 已设为全部范围+跳过已完成; 批次预览已更新');
+        stat(root, '✅ 已设为全部范围+跳过已完成');
     });
 
     root.querySelector('#i4_go').addEventListener('click', () => submitCurrent(root));
@@ -1132,15 +1305,16 @@ export function mount(root) {
             name: s.name, sourceText: s.sourceText, tags: s.tags, req: s.req, rangeNote: s.rangeNote,
             params: s.params, tagger: s.tagger, results: s.results, versions: s.versions, runlog: s.runlog, assembled: s.assembled
         });
-        stat(root, '✅ 已导出方案档案JSON(设定+结果全量)');
+        stat(root, '✅ 已导出方案档案JSON');
     });
     root.querySelector('#i4_clear').addEventListener('click', () => {
         if (RUNNING.has(cfg().cur)) { stat(root, '⏳ 本方案运行中, 请先中止'); return; }
-        if (!confirm(`清空方案「${curSlot().name}」的全部内容?（版本槽结果一并清空; 可先用导出备份）`)) return;
+        if (!confirm(`清空方案「${curSlot().name}」的全部内容?（版本槽一并清空, 可先导出备份; 误删可 ↩ 撤销）`)) return;
         const c = cfg(); const idx = c.cur;
+        pushUndo(root);
         c.slots[idx] = mkSlot(idx);
         save(); renderAll(root);
-        stat(root, '🧹 已清空本方案');
+        stat(root, '🧹 已清空本方案(可 ↩ 撤销)');
     });
 }
 
