@@ -15,7 +15,7 @@ const ECHO_THRESHOLD = 0.35;
 const DENS_MIN = 100, DENS_MAX = 5000;
 const BONUS_MAX = 500;
 const POINTS_RENDER_MAX = 120;
-const ADJ_GAP = 10;           // 相邻判定: 间距<10字视为相邻, 扩写合并
+const ADJ_GAP = 10;
 const UNDO_MAX = 10;
 
 const ELEMS = {
@@ -519,9 +519,8 @@ function renderPoints(root) {
     const v = validateTags(s.sourceText, s.tags);
     const warnMap = {};
     ((v && v.warns) || []).forEach(w => { (warnMap[w.seq] ??= []).push(w.msg); });
-    const ctx = s.params.ctx || 250;
     const totalWords = s.tags.reduce((a, t) => a + tagWords(t, s.params.defWords), 0);
-    const rows = [`共${s.tags.length}点｜已完成${okCount(s)}｜扩写总量≈${totalWords}字｜源文本${s.sourceText.length}字（✕可删点, 结果平移保留, ↩可撤销）`];
+    const rows = [`共${s.tags.length}点｜已完成${okCount(s)}｜扩写总量≈${totalWords}字｜源文本${s.sourceText.length}字（✕删点·结果平移·↩撤销）`];
     s.tags.forEach(t => {
         const done = isDone(s, t.seq);
         const nt = noteText(t);
@@ -653,7 +652,7 @@ function renderEditorPanel(root) {
         ta.value = ta.value ? ta.value + '；' + ch.dataset.c : ch.dataset.c;
     }));
     panel.querySelector('#i4_ed_close').addEventListener('click', () => { panel.style.display = 'none'; editSeq = -1; });
-    panel.querySelector('#i4_ed_save').addEventListener('click', () => { writeEditorBack(root); renderAll(root); stat(root, `✅ 注入点${editSeq >= 0 ? editSeq : ''}说明已保存`); });
+    panel.querySelector('#i4_ed_save').addEventListener('click', () => { writeEditorBack(root); renderAll(root); stat(root, `✅ 注入点${editSeq}说明已保存`); });
     panel.querySelector('#i4_ed_savenext').addEventListener('click', () => {
         writeEditorBack(root); renderAll(root);
         const s2 = curSlot();
@@ -727,6 +726,7 @@ function renderAll(root) {
     renderBatches(root);
     renderVersions(root);
     renderOut(root);
+    if (editSeq >= 0) renderEditorPanel(root);
     renderStrip();
 }
 
@@ -772,7 +772,9 @@ async function runBatch(root, idx, b, batchNo) {
         : [['masked-soft', '掩码soft'], ['masked-hard', '掩码hard'], ['plain', '明文']];
     const heavy = tags.some(t => tagWords(t, s.params.defWords) >= 2000);
     const heavyLine = heavy ? '\n【长扩写指令】本批含大扩写点: 其内部需有完整小弧线(进入→铺垫→升级→小顶或波折→收), 分段落书写, 禁止流水账匀速推进。\n' : '';
+    let lastLabel = '';
     for (const [attempt, label] of attempts) {
+        lastLabel = label;
         let feedback = '';
         for (let t2 = 0; t2 < 2; t2++) {
             if (c.cur === idx) stat(root, `批${batchNo}: 生成中（${label}${t2 ? '·反馈重试' : ''}）…`);
@@ -862,7 +864,7 @@ ${feedback ? `【上次问题反馈·必须修正】${feedback}\n` : ''}${masked
             }
         }
     }
-    tags.forEach(t => { if (!isDone(s, t.seq)) s.results[t.seq] = { text: '', attempt: label || '', status: 'failed', note: '全部档位失败或被拦截', ts: Date.now() }; });
+    tags.forEach(t => { if (!isDone(s, t.seq)) s.results[t.seq] = { text: '', attempt: lastLabel, status: 'failed', note: '全部档位失败或被拦截', ts: Date.now() }; });
     save();
     return 'fail';
 }
@@ -878,7 +880,9 @@ async function executeSlot(root, idx, plan, range) {
             CURBATCH[idx] = `批${bi + 1}/${plan.length}·注入${b.from}~${b.to}`;
             renderStrip();
             if (c.cur === idx) { stat(root, `运行中·${CURBATCH[idx]}·准备中…`); setBar(root, bi / plan.length); renderBatches(root); }
-            const r = await runBatch(root, idx, b, bi + 1);
+            let r = 'fail';
+            try { r = await runBatch(root, idx, b, bi + 1); }
+            catch (e) { if (c.cur === idx) stat(root, `❌ 批${bi + 1}内部异常: ${e.message}`); }
             if (r === 'ok') { ok++; b.status = 'ok'; } else { fail++; b.status = 'fail'; }
             b.seqs.forEach(q => { const rr = s.results[q]; if (rr && rr.status === 'ok') words += rr.text.length; });
             save();
@@ -1155,7 +1159,6 @@ export function mount(root) {
         s.sourceText = ta.value;
         const insertPos = ta.selectionStart ?? s.sourceText.length;
         const end = ta.selectionEnd ?? insertPos;
-        if (insertPos < 10 || insertPos > s.sourceText.length - 10) { stat(root, '⚠ 光标距文首/文尾过近, 建议挪到文中段再插'); }
         pushUndo(root);
         const nr = {};
         s.tags.forEach(t => { const r = s.results[t.seq]; if (!r) return; nr[t.pos < insertPos ? t.seq : t.seq + 1] = r; });
