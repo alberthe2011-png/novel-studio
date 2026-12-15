@@ -84,6 +84,8 @@ async function run(root) {
         const m = maskText(chunks[i], p.mask.level, p.mask.customWords);
         let raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false), { label: '片段' + (i + 1) });
         if (isRefusalCheck(raw)) {
+            /* 【修复】被拦截(已自动降级)此前没有计数, 统计行恒显示 被拒0 */
+            stat.refused++;
             st(`片段${i + 1}被拦截，自动降级重试…`);
             const m2 = maskText(chunks[i], 'hard', p.mask.customWords);
             raw = await llm(buildChunkPrompt(m2, i + 1, chunks.length, p.meta.name, p.requirements, true), { label: '片段' + (i + 1) + '重试' });
