@@ -1,7 +1,7 @@
 /* 输出分页 · 统一外壳 —— 单向: 拉取模块输出 → 本地编辑/阅读/下载; 永不写回任何模块与工程数据
  * 目标清单一行一个(可扩充); 原框隐藏(模块照旧写入=原始输出); 就地显示"分页可编辑外壳"
- * ⟳ 拉取模块最新(覆盖外壳, 有差异先确认); 原始视图=只读对照; 复制/下载=外壳编辑版
- * 无定时器/无轮询: 折叠抽屉=零开销; 模块重写后点 ⟳ 拉取
+ * ⟳ 拉取模块最新(覆盖外壳, 有编辑先确认); 原始视图=只读对照; 复制/下载=外壳编辑版
+ * 批1.6修: 每次装载页内容后强制滚动/光标归顶(修"默认显示最下行"问题)
  */
 import { ext, project, save, download } from './core.js';
 
@@ -23,7 +23,7 @@ const SENT = '。！？…';
 
 export function html() {
     return `
-    <div class="ne-status">做什么: 统一接管下列输出框——原框隐藏(模块照旧写入=原始输出), 就地显示"分页可编辑外壳"。单向: 外壳内的编辑只存在本面板(复制/下载输出编辑版), 不写回任何模块与工程数据; 模块重新生成/切换视图后, 点该外壳的 ⟳ 拉取最新(外壳有修改会先确认)。折叠对应抽屉=外壳休眠(零开销)。</div>
+    <div class="ne-status">做什么: 统一接管下列输出框——原框隐藏(模块照旧写入=原始输出), 就地显示"分页可编辑外壳"。单向: 外壳内的编辑只存在本面板(复制/下载输出编辑版), 不写回任何模块与工程数据; 模块重新生成/切换视图后, 点该外壳的 ⟳ 拉取最新(外壳有修改会先确认)。折叠对应抽屉=外壳休眠(零开销)。每次装载新页内容都会自动回到页首。</div>
     <div class="ns-row">
         <span>每页字数
             <select id="pv_size" class="text_pole">
@@ -105,6 +105,9 @@ function decorateAll() {
         };
         states.set(t.sel, st);
         st.editor.value = pageSlice(st);
+        /* 【批1.6修】新装载的内容强制从最上行显示 */
+        st.editor.scrollTop = 0;
+        st.editor.setSelectionRange(0, 0);
         st.editor.addEventListener('input', () => {
             if (st.timer) clearTimeout(st.timer);
             st.timer = setTimeout(() => commitEdit(t.sel), 400);
@@ -124,6 +127,9 @@ function refreshOne(sel) {
 
 function loadPage(st) {
     st.editor.value = pageSlice(st);
+    /* 【批1.6修】换内容后滚动/光标归顶, 修"显示最下行" */
+    st.editor.scrollTop = 0;
+    try { st.editor.setSelectionRange(0, 0); } catch (e) {}
     st.pageSpan.textContent = `第${st.page}/${st.bounds.length - 1}页`;
 }
 
@@ -134,7 +140,7 @@ function commitEdit(sel) {
     const v = st.editor.value;
     if (st.full.slice(pos, oldEnd) === v) return;
     st.full = st.full.slice(0, pos) + v + st.full.slice(oldEnd);
-    /* 前缀稳定重排: 当前页=编辑值原样, 后续页从页尾重新流排(编辑器内容不动, 无光标跳转) */
+    /* 前缀稳定重排: 当前页=编辑值原样, 后续页从页尾重新流排(编辑器内容/滚动/光标不动) */
     const b = st.bounds.slice(0, st.page);
     const n = st.full.length;
     let cur = pos + v.length;
@@ -168,12 +174,14 @@ function toggleMode(sel) {
     st.rawMode = !st.rawMode;
     if (st.rawMode) {
         st.raw.textContent = st.el.value;
+        st.raw.scrollTop = 0;
         st.raw.style.display = '';
         st.editor.style.display = 'none';
         st.shell.querySelector('[data-act="mode"]').textContent = '返回分页';
     } else {
         st.raw.style.display = 'none';
         st.editor.style.display = '';
+        st.editor.scrollTop = 0;
         st.shell.querySelector('[data-act="mode"]').textContent = '原始';
     }
 }
