@@ -1,35 +1,32 @@
-/* R·规则库 — 三层规则模型（规划层/执行层/常驻层）
- * 全界面嵌入 I2 面板总纲框上方（默认折叠单行，点「📖 规则库」展开）
- * 数据: p.artifacts.rulebook = { entries: [{name, keys, content, always}] }
- * 规划层: 📋规则对应 → 《分点规则表》插总纲头 → 🧠生成方案连表读 → 每点主题按规则写
- * 执行层: 📤分发到方案 → 命中规则写各点备注(逐点提醒) + 自动撤除分点规则表(用完即撤)
- * 常驻层: ⤒ 常驻条目前插总纲头(每个点都带)
- * v2修: 导入兼容"触发词以文本返回"(修空触发词); 守卫提示改弹窗; 标记替换改用常量取长;
- *       全界面嵌入总纲上方
- * 【v2.1修】嵌入对象里误引用了不存在的变量 root(导致点击无反应)——已删除
- * 对 inject2 接触面 = 读写方案条目备注 + masterOutline 标记块 + 两个文本框显示同步(均已在蓝图申报)
+/* R·规则库 — 规则手册 → 分点规则 → 总纲头（单按钮模型）
+ * 全界面嵌入 I2 面板总纲框上方（默认折叠一行；生成后行上显示状态）
+ * 数据: p.artifacts.rulebook = { manual, rules }
+ *   manual = 规则手册原文（存工程，可随时改）
+ *   rules  = 分点规则（AI按点分配的执行指令，写进总纲头的标记块）
+ * 「🎯 生成分点规则」= 1次AI调用：读手册+各注入点场景摘要 → 按点写执行指令 → 存入总纲头标记块
+ * 之后 🧠生成注入方案/逐点生成 读总纲时自动带上规则——无需任何分发/对应动作
+ * 对 inject2 接触面 = masterOutline 标记块的写入 + 总纲框显示同步（蓝图已申报）
+ * v3: 界面重构（两框三钮）；命名清理；旧三层按钮/条目库/触发词/分发全部取消
  */
-import { project, save, llm, isRefusalLike, safeJSON } from './core.js';
+import { project, save, llm, isRefusalLike } from './core.js';
 
 export const id = 'rulebook';
-export const title = 'R·规则库（探测触发·三层规则模型）';
+export const title = 'R·规则库（规则手册→分点规则→总纲）';
 
-const TABLE_MARK = '【分点规则】';
-const TABLE_END = '【/分点规则】';
-const RULES_MARK = '【常驻规则】';
-const RULES_END = '【/常驻规则】';
+const MARK = '【分点规则】';
+const END = '【/分点规则】';
 
 let embed = null;
 
 export function html() {
     return `
-    <div class="ne-status">✅ 规则库的操作界面已全部嵌入 <b>I2 面板的总纲框上方</b>（默认折叠成一行，点「📖 规则库」展开）。使用节奏: 打标 → 📋规则对应 → 🧠生成方案 → 📤分发 → 逐点。本模块不改任何子程序文件。</div>
+    <div class="ne-status">✅ 规则库的操作界面已全部嵌入 <b>I2 面板的总纲框上方</b>（默认折叠成一行）。使用节奏: 打标 → 🎯生成分点规则 → 🧠生成注入方案（主题按规则写）→ 逐点。本模块不改任何子程序文件；唯一外部写入 = 总纲头部的规则标记块。</div>
     <div id="rb_stat" class="ne-status">状态: 待嵌入</div>`;
 }
 
 export function mount(root) {
     const p = project();
-    p.artifacts.rulebook ??= { entries: [] };
+    p.artifacts.rulebook ??= { manual: '', rules: '' };
     const stat = root.querySelector('#rb_stat');
     try {
         decorateI2();
@@ -47,23 +44,11 @@ function i2cfg() {
     return c;
 }
 
-function escAttr(s) { return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-
-/* 【v2修】触发词兼容: 数组或"文本"都能识别(修导入后触发词全空的问题) */
-function normKeys(v) {
-    if (Array.isArray(v)) return v.map(k => String(k).trim()).filter(Boolean);
-    if (typeof v === 'string') return v.split(/[、,，;；\s]+/).map(x => x.trim()).filter(Boolean);
-    return [];
-}
+function setStat(m) { if (embed) embed.statEl.textContent = m; }
 
 function syncOutline() {
     const ota = document.querySelector('#i2_outline');
     if (ota) { const sc = ota.scrollTop; ota.value = i2cfg().masterOutline; ota.scrollTop = sc; }
-}
-
-function syncPlanText() {
-    const ta = document.querySelector('#i2_plantext');
-    if (ta) ta.value = JSON.stringify(i2cfg().plan, null, 4);
 }
 
 /* ---- 嵌入 I2 面板（总纲框上方） ---- */
@@ -74,49 +59,31 @@ function decorateI2() {
     blk.innerHTML = `
       <div class="ns-row" style="align-items:center">
         <button class="menu_button" data-rb="toggle" style="flex:0 0 auto">📖 规则库（点开展开）</button>
-        <span data-rb="stat" style="font-size:12px;opacity:.85"></span>
+        <span data-rb="row" style="font-size:12px;opacity:.85"></span>
       </div>
       <div data-rb="body" style="display:none;border:1px solid var(--SmartThemeBorderColor,#555);border-radius:6px;padding:6px;margin:4px 0">
-        <label>① 规则手册（粘贴全文 → 导入自动拆条目+配触发词）</label>
-        <textarea id="rb_manual" class="text_pole textarea_compact" rows="3" placeholder="粘贴规则手册全文"></textarea>
+        <label>① 规则手册（你的规则原文，保存在工程里，可随时修改）</label>
+        <textarea data-rb="manual" class="text_pole textarea_compact" rows="3" placeholder="粘贴规则手册全文（分级/关联/扩张/禁忌等规则都放这里）"></textarea>
+        <div class="ne-buttons"><button data-rb="savemanual" class="menu_button" style="flex:0 0 130px">💾 保存手册</button></div>
+        <label>② 生成分点规则（AI把手册按点分配成执行指令，写进总纲头——方案与逐点自动带上）</label>
+        <div class="ne-buttons"><button data-rb="gen" class="menu_button" style="flex:1 1 220px">🎯 生成分点规则</button></div>
+        <label>③ 分点规则（AI结果——可查看、可微调后保存）</label>
+        <textarea data-rb="rules" class="text_pole textarea_compact" rows="6"></textarea>
         <div class="ne-buttons">
-            <button id="rb_import" class="menu_button">📥 导入（AI拆条目+配触发词）</button>
-            <button id="rb_add" class="menu_button">➕ 手动加条目</button>
+            <button data-rb="saverules" class="menu_button" style="flex:0 0 150px">💾 保存分点规则</button>
+            <span data-rb="stat" style="font-size:12px;opacity:.85"></span>
         </div>
-        <label>② 条目库（全部可编辑；触发词留空=该条不参与探测分发）</label>
-        <div id="rb_entries" class="ne-status" style="max-height:260px"></div>
-        <label>③ 三层动作（节奏: 📋对应 → 🧠生成方案 → 📤分发 → 逐点）</label>
-        <div class="ne-buttons">
-            <button id="rb_map" class="menu_button">📋 规则对应到方案前</button>
-            <button id="rb_dist" class="menu_button">📤 分发到方案备注</button>
-            <button id="rb_always" class="menu_button">⤒ 常驻条目前插总纲</button>
-        </div>
-        <label>④ 分点规则表（当前总纲头中的表——可查看/编辑后保存）</label>
-        <textarea data-rb="table" class="text_pole" rows="4"></textarea>
-        <div class="ne-buttons"><button data-rb="savetable" class="menu_button" style="flex:0 0 160px">💾 保存分点规则表</button></div>
-        <label>⑤ 各点备注（执行层分发结果——可查看/编辑）</label>
-        <div class="ns-row">
-            <span>选择注入点<select data-rb="ptsel" class="text_pole"></select></span>
-            <button data-rb="save" class="menu_button" style="flex:0 0 130px">💾 保存该点备注</button>
-        </div>
-        <textarea data-rb="edit" class="text_pole" rows="5"></textarea>
-        <label>全部点备注汇总（只读）</label>
-        <div data-rb="all" class="ne-status" style="max-height:200px"></div>
-        <div data-rb="stat" class="ne-status">就绪</div>
       </div>`;
     ota.insertAdjacentElement('beforebegin', blk);
-    /* 【v2.1修】此处不再引用 root —— 上一版因引用未定义变量导致嵌入中断、按钮无反应 */
     embed = {
         blk,
         row: blk.querySelector('[data-rb="row"]'),
         body: blk.querySelector('[data-rb="body"]'),
         togBtn: blk.querySelector('[data-rb="toggle"]'),
         statEl: blk.querySelector('[data-rb="stat"]'),
-        tableEl: blk.querySelector('[data-rb="table"]'),
-        ptsel: blk.querySelector('[data-rb="ptsel"]'),
-        editor: blk.querySelector('[data-rb="edit"]'),
-        rawAll: blk.querySelector('[data-rb="all"]'),
-        curPt: 1
+        rulesEl: blk.querySelector('[data-rb="rules"]'),
+        manualEl: blk.querySelector('[data-rb="manual"]'),
+        genBtn: blk.querySelector('[data-rb="gen"]')
     };
     embed.togBtn.addEventListener('click', () => {
         const open = embed.body.style.display !== 'none';
@@ -124,246 +91,107 @@ function decorateI2() {
         if (open) embed.togBtn.textContent = '📖 规则库（点开展开）';
         else { refreshAll(); embed.togBtn.textContent = '📖 收起规则库'; }
     });
-    document.querySelector('#rb_import').addEventListener('click', () => importManual());
-    document.querySelector('#rb_add').addEventListener('click', () => {
-        project().artifacts.rulebook.entries.push({ name: '新条目', keys: [], content: '', always: false });
-        save(); renderEntries(); refreshAll();
+    embed.manualEl.addEventListener('change', () => {
+        project().artifacts.rulebook.manual = embed.manualEl.value;
+        save(); updateRow();
     });
-    document.querySelector('#rb_map').addEventListener('click', () => mapRules());
-    document.querySelector('#rb_dist').addEventListener('click', () => distribute());
-    document.querySelector('#rb_always').addEventListener('click', () => insertAlways());
-    blk.querySelector('[data-rb="savetable"]').addEventListener('click', () => saveTable());
-    blk.querySelector('[data-rb="save"]').addEventListener('click', () => savePt());
-    embed.ptsel.addEventListener('change', () => { embed.curPt = Number(embed.ptsel.value) || 1; loadPt(); });
+    embed.rulesEl.addEventListener('change', () => {
+        project().artifacts.rulebook.rules = embed.rulesEl.value;
+        save(); writeRules(); updateRow();
+        setStat('✅ 分点规则已保存并写入总纲头');
+    });
+    embed.genBtn.addEventListener('click', () => genRules());
+    blk.querySelector('[data-rb="savemanual"]').addEventListener('click', () => {
+        project().artifacts.rulebook.manual = embed.manualEl.value;
+        save(); updateRow();
+        setStat('✅ 手册已保存');
+    });
+    blk.querySelector('[data-rb="saverules"]').addEventListener('click', () => {
+        project().artifacts.rulebook.rules = embed.rulesEl.value;
+        save(); writeRules(); updateRow();
+        setStat('✅ 分点规则已保存并写入总纲头');
+    });
     refreshAll();
 }
 
-function setStat(m) { if (embed) embed.statEl.textContent = m; }
-
-/* ---- 规划层: 📋 规则对应到方案前 ---- */
-function mapRules() {
-    const c = i2cfg();
-    const rb = project().artifacts.rulebook ??= { entries: [] };
-    const probe = (rb.entries || []).filter(e => !e.always && (e.keys || []).length && e.content);
-    if (!(c.tags || []).length) { alert('❌ 无注入点: 先打标'); return; }
-    if (!probe.length) { alert('❌ 没有可对应的探测条目（触发词为空的条目不参与）。请在条目里补触发词'); return; }
-    const anch = Math.min(300, Math.max(80, Number(c.settings.anchorN) || 150));
-    const lines = [];
-    let hitPts = 0;
-    for (let k = 1; k <= c.tags.length; k++) {
-        const tg = c.tags[k - 1];
-        const left = c.sourceText.slice(Math.max(0, tg.pos - anch), tg.pos);
-        const right = c.sourceText.slice(tg.pos + tg.len, Math.min(c.sourceText.length, tg.pos + tg.len + anch));
-        const scan = left + '\u0000' + right;
-        const hits = probe.filter(e => (e.keys || []).some(kk => scan.includes(kk)));
-        lines.push(`第${k}点：` + (hits.length ? hits.map(e => `【${e.name}】${e.content}`).join(' ') : '（无命中——如需特定规则可在④编辑补充）'));
-        if (hits.length) hitPts++;
-    }
-    const block = TABLE_MARK + '\n' + lines.join('\n') + '\n' + TABLE_END + '\n\n';
-    const mo = c.masterOutline || '';
-    const s = mo.indexOf(TABLE_MARK);
-    const epos = s >= 0 ? mo.indexOf(TABLE_END) : -1;
-    if (s >= 0 && epos > s) c.masterOutline = mo.slice(0, s) + block + mo.slice(epos + TABLE_END.length);
-    else c.masterOutline = block + mo;
-    save(); syncOutline(); refreshAll();
-    embed.statEl.textContent = `✅ 分点规则表已写入总纲头（${c.tags.length}点中${hitPts}点命中）——下一步: 🧠 生成注入方案（主题将按规则写）`;
-}
-
-/* ---- 执行层: 📤 分发到方案备注 + 用完即撤 ---- */
-function distribute() {
-    const c = i2cfg();
-    const rb = project().artifacts.rulebook ??= { entries: [] };
-    const probe = (rb.entries || []).filter(e => !e.always && (e.keys || []).length && e.content);
-    if (!(c.tags || []).length) { alert('❌ 无注入点: 先打标'); return; }
-    if (!c.plan || !c.plan.length) { alert('❌ 无注入方案: 先 🧠 生成注入方案'); return; }
-    if (c.plan.length !== c.tags.length) { alert('❌ 方案与注入点数不一致: 重新生成方案'); return; }
-    if (!probe.length) { alert('❌ 没有可分发的探测条目（触发词为空的条目不参与）。请在条目里补触发词'); return; }
-    const anch = Math.min(300, Math.max(80, Number(c.settings.anchorN) || 150));
-    const filled = c.plan.filter(pl => (pl.备注 || '').trim()).length;
-    if (filled > 0 && !confirm(`分发将覆盖 ${filled} 个点的现有备注内容(含你的手改), 继续?`)) return;
-    let hitPts = 0;
-    for (let k = 1; k <= c.plan.length; k++) {
-        const tg = c.tags[k - 1], pl = c.plan[k - 1];
-        if (!tg || !pl) continue;
-        const left = c.sourceText.slice(Math.max(0, tg.pos - anch), tg.pos);
-        const right = c.sourceText.slice(tg.pos + tg.len, Math.min(c.sourceText.length, tg.pos + tg.len + anch));
-        const scan = left + '\u0000' + right + '\u0000' + JSON.stringify({ ...pl, 备注: '' });
-        const hits = probe.filter(e => (e.keys || []).some(kk => scan.includes(kk)));
-        pl.备注 = hits.length
-            ? '【触发规则】\n' + hits.map(e => `【${e.name}】${e.content}`).join('\n') + '\n【/触发规则】'
-            : '';
-        if (hits.length) hitPts++;
-    }
-    save(); syncPlanText();
-    /* 【用完即撤】方案已用完分点规则表 → 从总纲头移除（逐点阶段不重复背表） */
-    const mo = c.masterOutline || '';
-    const s = mo.indexOf(TABLE_MARK);
-    if (s >= 0) {
-        const epos = mo.indexOf(TABLE_END);
-        c.masterOutline = epos > s
-            ? (mo.slice(0, s) + mo.slice(epos + TABLE_END.length)).replace(/\n{3,}/g, '\n\n')
-            : mo.slice(0, s);
-        save();
-    }
-    syncOutline(); refreshAll();
-    embed.statEl.textContent = `✅ 已分发: ${c.plan.length}点中${hitPts}点命中规则（分点规则表已从总纲撤除）——逐点生成即可`;
-}
-
-/* ---- 常驻层: ⤒ 前插总纲 ---- */
-function insertAlways() {
-    const rb = project().artifacts.rulebook ??= { entries: [] };
-    const always = rb.entries.filter(e => e.always);
-    if (!always.length) { alert('❌ 没有常驻条目（先在条目里打开"常驻"开关）'); return; }
-    const c = i2cfg();
-    const block = RULES_MARK + '\n' + always.map(e => `【${e.name}】${e.content}`).join('\n') + '\n' + RULES_END + '\n\n';
-    const mo = c.masterOutline || '';
-    const s = mo.indexOf(RULES_MARK);
-    const epos = s >= 0 ? mo.indexOf(RULES_END) : -1;
-    if (s >= 0 && epos > s) c.masterOutline = mo.slice(0, s) + block + mo.slice(epos + RULES_END.length);
-    else c.masterOutline = block + mo;
-    save(); syncOutline(); refreshAll();
-    embed.statEl.textContent = `✅ 常驻规则已前插 I2 总纲（${always.length}条）——条目更新后再次点击即按标记替换`;
-}
-
-/* ---- 导入 ---- */
-async function importManual() {
-    const t = String(document.querySelector('#rb_manual').value || '').trim();
-    if (!t) { setStat('❌ 请先粘贴规则手册'); return; }
-    setStat('导入中（AI拆条目+配触发词）…');
-    try {
-        const raw = await llm(`你是规则条目编辑器。把给定的"规则手册"拆分成结构化条目。只输出JSON数组（不要markdown、不要解释），每项：
-{"name":"条目名(≤12字)","keys":["触发词1","触发词2","触发词3"],"content":"该条目在手册中的原文(一字不改)","always":false}
-拆分规则：
-1. always=true 仅用于对所有注入点都适用的通用规范(如：逐点规范/变体分布/全局禁忌/关系进展原则)
-2. 其余条目 always=false，keys 从该条目内容里提取3~8个触发词(名词/动作/身体部位/玩法名)
-3. content=手册中对应段落的原文，一字不改；手册里嵌的"示例"单独拆一条(always=false)
-4. 按手册自然段落划分条目，不合并不相邻的内容
-只输出JSON数组。\n【规则手册】\n${t}`, { label: '规则库导入' });
-        if (isRefusalLike(raw)) { setStat('❌ 被拦截: ' + String(raw || '').slice(0, 120)); return; }
-        const arr = safeJSON(raw);
-        if (!Array.isArray(arr) || !arr.length) { setStat('❌ 导入失败: AI返回不是条目数组'); return; }
-        const rb = project().artifacts.rulebook ??= { entries: [] };
-        rb.entries = arr.map(e => ({
-            name: String((e && e.name) || '条目').slice(0, 20),
-            keys: normKeys(e && e.keys),   /* 【v2修】文本/数组都兼容 */
-            content: String((e && e.content) || '').trim(),
-            always: !!(e && e.always)
-        })).filter(e => e.name || e.content);
-        save(); renderEntries(); refreshAll();
-        setStat(`✅ 导入 ${rb.entries.length} 条（常驻 ${rb.entries.filter(e => e.always).length} 条）——触发词与内容可手改`);
-    } catch (e) { setStat('❌ 导入失败: ' + ((e && e.message) || e)); }
-}
-
-/* ---- 条目库渲染/编辑 ---- */
-function renderEntries() {
-    const rb = project().artifacts.rulebook ??= { entries: [] };
-    const list = document.querySelector('#rb_entries');
-    if (!list) return;
-    list.innerHTML = rb.entries.length ? rb.entries.map((e, i) => `
-        <div style="border:1px solid var(--SmartThemeBorderColor,#555);border-radius:6px;padding:6px;margin:4px 0">
-            <div class="ns-row">
-                <span>名称<input type="text" class="text_pole" data-e="${i}" data-f="name" value="${escAttr(e.name)}"></span>
-                <span style="flex:0 0 100px">常驻<input type="checkbox" data-e="${i}" data-f="always" ${e.always ? 'checked' : ''}></span>
-                <button class="menu_button" data-del="${i}" style="flex:0 0 60px">🗑 删</button>
-            </div>
-            <label>触发词（顿号/逗号分隔，留空=该条不参与探测分发）</label>
-            <input type="text" class="text_pole" data-e="${i}" data-f="keysStr" value="${escAttr((e.keys || []).join('、'))}">
-            <label>内容</label>
-            <textarea class="text_pole" rows="3" data-e="${i}" data-f="content">${escAttr(e.content)}</textarea>
-        </div>`).join('') : '（空——点 📥导入 或 ➕手动加条目）';
-    list.querySelectorAll('[data-f]').forEach(inp => inp.addEventListener('change', () => {
-        const i = Number(inp.dataset.e), f = inp.dataset.f;
-        const e = (project().artifacts.rulebook || {}).entries[i];
-        if (!e) return;
-        if (f === 'keysStr') e.keys = normKeys(inp.value);
-        else if (f === 'always') e.always = inp.checked;
-        else e[f] = inp.value;
-        save(); updateRowLine();
-    }));
-    list.querySelectorAll('button[data-del]').forEach(b => b.addEventListener('click', () => {
-        project().artifacts.rulebook.entries.splice(Number(b.dataset.del), 1);
-        save(); renderEntries(); refreshAll();
-    }));
-}
-
-/* ---- 查看/编辑 ---- */
-function updateRowLine() {
+function updateRow() {
     if (!embed) return;
-    const c = i2cfg();
-    const rb = project().artifacts.rulebook ??= { entries: [] };
-    const plan = c.plan || [];
-    const withRules = plan.filter(pl => (pl.备注 || '').includes('【触发规则】')).length;
-    embed.row.textContent = `条目:${rb.entries.length}｜常驻:${rb.entries.filter(e => e.always).length}｜分发:${withRules}/${plan.length}点｜分点表:${(c.masterOutline || '').includes(TABLE_MARK) ? '在总纲头' : '未插入'}`;
-}
-
-function loadTable() {
-    if (!embed) return;
-    const mo = i2cfg().masterOutline || '';
-    const s = mo.indexOf(TABLE_MARK), e = mo.indexOf(TABLE_END);
-    if (s >= 0 && e > s) embed.tableEl.value = mo.slice(s + TABLE_MARK.length + 1, e);
-    else embed.tableEl.value = '';
-}
-
-function saveTable() {
-    if (!embed) return;
-    const c = i2cfg();
-    const txt = String(embed.tableEl.value || '').replace(/^\n+|\n+$/g, '');
-    if (!txt.trim()) { embed.statEl.textContent = '❌ 内容为空'; return; }
-    const mo = c.masterOutline || '';
-    const s = mo.indexOf(TABLE_MARK), e = s >= 0 ? mo.indexOf(TABLE_END) : -1;
-    if (s >= 0 && e > s) c.masterOutline = mo.slice(0, s + TABLE_MARK.length) + '\n' + txt + '\n' + mo.slice(e);
-    else c.masterOutline = TABLE_MARK + '\n' + txt + '\n' + TABLE_END + '\n\n' + mo;
-    save(); syncOutline(); updateRowLine();
-    embed.statEl.textContent = '✅ 分点规则表已保存进总纲头';
-}
-
-function loadPt() {
-    if (!embed) return;
-    const c = i2cfg();
-    const pl = (c.plan || [])[embed.curPt - 1];
-    embed.editor.value = (pl && pl.备注) || '';
-    embed.statEl.textContent = `第${embed.curPt}点${(pl && pl.备注 && pl.备注.trim()) ? '' : '（无备注）'}`;
-}
-
-function savePt() {
-    if (!embed) return;
-    const c = i2cfg();
-    const pl = (c.plan || [])[embed.curPt - 1];
-    if (!pl) { embed.statEl.textContent = '❌ 该点无方案'; return; }
-    pl.备注 = embed.editor.value;
-    save(); syncPlanText(); renderAllSummary(); updateRowLine();
-    embed.statEl.textContent = `✅ 已保存第${embed.curPt}点备注（${pl.备注.length}字）——之后的逐点生成立即带上`;
-}
-
-function renderAllSummary() {
-    if (!embed) return;
-    const c = i2cfg();
-    const plan = c.plan || [];
-    const lines = [];
-    for (let k = 1; k <= plan.length; k++) {
-        const pl = plan[k - 1];
-        lines.push(`第${k}点：\n${(pl.备注 || '').trim() ? pl.备注 : '（无备注）'}`);
-    }
-    embed.rawAll.textContent = lines.join('\n\n') || '（尚无注入点/方案）';
+    const rb = project().artifacts.rulebook ??= { manual: '', rules: '' };
+    const rules = String(rb.rules || '').trim();
+    const pts = (rules.match(/第\d+点/g) || []).length;
+    embed.row.textContent = rules
+        ? `分点规则: 已生成｜覆盖${pts}点｜${rules.length}字`
+        : (String(rb.manual || '').trim() ? '手册已存｜分点规则未生成' : '规则库: 空');
 }
 
 function refreshAll() {
     if (!embed) return;
+    const rb = project().artifacts.rulebook ??= { manual: '', rules: '' };
+    embed.manualEl.value = rb.manual || '';
+    embed.rulesEl.value = rb.rules || '';
+    updateRow();
+}
+
+/* ---- 规划层: 🎯 生成分点规则（1次AI调用） ---- */
+async function genRules() {
     const c = i2cfg();
-    const rb = project().artifacts.rulebook ??= { entries: [] };
-    const plan = c.plan || [];
-    const withRules = plan.filter(pl => (pl.备注 || '').includes('【触发规则】')).length;
-    embed.row.textContent = `条目:${rb.entries.length}｜常驻:${rb.entries.filter(e => e.always).length}｜分发:${withRules}/${plan.length}点｜分点表:${(c.masterOutline || '').includes(TABLE_MARK) ? '在总纲头' : '未插入'}`;
-    const prev = embed.ptsel.value;
-    embed.ptsel.innerHTML = Array.from({ length: (c.tags || []).length }, (_, i) => {
-        const pl = plan[i];
-        const has = pl && (pl.备注 || '').trim();
-        return `<option value="${i + 1}">第${i + 1}点${has ? '·有备注' : ''}</option>`;
-    }).join('') || '<option value="1">（无注入点）</option>';
-    if (prev && (c.tags || []).length >= Number(prev)) embed.ptsel.value = prev; else embed.ptsel.value = '1';
-    embed.curPt = Number(embed.ptsel.value) || 1;
-    loadPt();
-    renderAllSummary();
-    loadTable();
-    updateRowLine();
+    const rb = project().artifacts.rulebook ??= { manual: '', rules: '' };
+    const manual = String(rb.manual || '').trim();
+    if (!manual) { alert('❌ 请先在①粘贴规则手册（填好点 💾 保存手册）'); return; }
+    if (!(c.tags || []).length) { alert('❌ 无注入点: 先打标'); return; }
+    const anch = Math.min(300, Math.max(80, Number(c.settings.anchorN) || 150));
+    const pts = [];
+    for (let k = 1; k <= c.tags.length; k++) {
+        const tg = c.tags[k - 1];
+        const left = c.sourceText.slice(Math.max(0, tg.pos - anch), tg.pos).trim();
+        const right = c.sourceText.slice(tg.pos + tg.len, Math.min(c.sourceText.length, tg.pos + tg.len + anch)).trim();
+        pts.push(`第${k}点（位置${tg.pos}）\n前文摘要: ${left.slice(-150)}\n后文摘要: ${right.slice(0, 150)}`);
+    }
+    embed.genBtn.disabled = true;
+    embed.genBtn.textContent = '生成中…';
+    setStat('生成中（AI把手册分配到各注入点）…');
+    try {
+        const raw = await llm(`你是NSFW注入的规则编排器。用户给出"规则手册"和一组注入点（每点附前后文摘要）。
+任务: 把手册中的规则逐点分配，为每个注入点写出"执行指令"。
+要求:
+1. 每点一段，以"第N点："开头；指令=把手册里抽象的分级/关联/扩张规则翻译成该点的具体执行要求（如强度取哪一级、必带哪些关联元素、时间空间扩张到什么程度）
+2. 手册中的每条规则都必须至少分配到一个点，不得遗漏；只分配该点用得上的规则
+3. 指令要具体、可执行、短句；不复述手册原文
+4. 前后文信息不足以判断的，按手册默认规则处理
+只输出分点指令，不要解释。
+【规则手册】
+${manual}
+【注入点清单】
+${pts.join('\n\n')}`, { label: '分点规则生成' });
+        if (isRefusalLike(raw)) { setStat('❌ 被拦截: ' + String(raw || '').slice(0, 120) + '——可换通道重试，或在③手动编写'); return; }
+        const rules = String(raw || '').trim();
+        if (!rules) { setStat('❌ 空返回——可换通道重试，或在③手动编写'); return; }
+        const covered = (rules.match(/第\d+点/g) || []).length;
+        rb.rules = rules;
+        embed.rulesEl.value = rules;
+        writeRules();
+        save();
+        updateRow();
+        setStat(`✅ 分点规则已生成（${rules.length}字，覆盖${covered}/${c.tags.length}点）并写入总纲头——下一步: 🧠 生成注入方案${covered < c.tags.length ? '（⚠ 覆盖不全，可重新生成或在③手动补）' : ''}`);
+    } catch (e) {
+        setStat('❌ 生成失败: ' + ((e && e.message) || e));
+    } finally {
+        embed.genBtn.disabled = false;
+        embed.genBtn.textContent = '🎯 生成分点规则';
+    }
+}
+
+/* ---- 规则写入总纲头（标记块·按标记替换·不动你的总纲正文） ---- */
+function writeRules() {
+    const c = i2cfg();
+    const rb = project().artifacts.rulebook ??= { manual: '', rules: '' };
+    const rules = String(rb.rules || '').trim();
+    if (!rules) return;
+    const block = MARK + '\n' + rules + '\n' + END + '\n\n';
+    const mo = c.masterOutline || '';
+    const s = mo.indexOf(MARK);
+    const epos = s >= 0 ? mo.indexOf(END) : -1;
+    if (s >= 0 && epos > s) c.masterOutline = mo.slice(0, s) + block + mo.slice(epos + END.length);
+    else c.masterOutline = block + mo;
+    save(); syncOutline();
 }
