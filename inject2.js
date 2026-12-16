@@ -1,4 +1,4 @@
-import { project, save, bus, llm, safeJSON, REFUSAL, download } from './core.js';
+﻿import { project, save, bus, llm, safeJSON, REFUSAL, download } from './core.js';
 import { maskText, unmaskText, dict, LEGEND } from './mask.js';
 
 
@@ -242,8 +242,8 @@ function normalizePlanEntry(e, i, c, opts = {}) {
     const w = fn ? FUNC_W[fn] : 1;
     const base = c.settings.pointWords || 400;
     let words = Number(e.字数);
-    if (!opts.respectWords || !words || words < 100 || words > 1500)
-        words = Math.min(1500, Math.max(100, Math.round(base * w / 10) * 10));
+    if (!opts.respectWords || !words || words < 100 || words > 3000)
+        words = Math.min(3000, Math.max(100, Math.round(base * w / 10) * 10));
     const I = fn ? FUNC_I[fn] : [4, 6];
     let sv = Number(e.强度值);
     if (!sv || sv < I[0] || sv > I[1]) sv = Math.round((I[0] + I[1]) / 2);
@@ -576,7 +576,7 @@ async function runPoint(root, k, quiet) {
     RUNNING.add(k); renderPoints(root);
     try {
         const text = c.sourceText;
-        const anchorN = Math.min(300, Math.max(80, Number(root.querySelector('#i2_anch').value) || c.settings.anchorN || 150));
+        const anchorN = Math.min(500, Math.max(80, Number(root.querySelector('#i2_anch').value) || c.settings.anchorN || 150));
         const preA = text.slice(Math.max(0, t.pos - anchorN), t.pos);
         const postA = text.slice(t.pos + t.len, t.pos + t.len + anchorN);
         const mode = c.settings.syncMode || 'parallel';
