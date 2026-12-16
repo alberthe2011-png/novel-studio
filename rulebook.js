@@ -4,8 +4,9 @@
  * 规划层: 📋规则对应 → 《分点规则表》插总纲头 → 🧠生成方案连表读 → 每点主题按规则写
  * 执行层: 📤分发到方案 → 命中规则写各点备注(逐点提醒) + 自动撤除分点规则表(用完即撤)
  * 常驻层: ⤒ 常驻条目前插总纲头(每个点都带)
- * v2修: 导入兼容"触发词以文本返回"(修空触发词); 守卫提示改弹窗; 删除挂载残留的未定义调用;
- *       标记替换改用常量取长(修上版可能残留尾字符的隐患); 全界面嵌入总纲上方
+ * v2修: 导入兼容"触发词以文本返回"(修空触发词); 守卫提示改弹窗; 标记替换改用常量取长;
+ *       全界面嵌入总纲上方
+ * 【v2.1修】嵌入对象里误引用了不存在的变量 root(导致点击无反应)——已删除
  * 对 inject2 接触面 = 读写方案条目备注 + masterOutline 标记块 + 两个文本框显示同步(均已在蓝图申报)
  */
 import { project, save, llm, isRefusalLike, safeJSON } from './core.js';
@@ -73,7 +74,7 @@ function decorateI2() {
     blk.innerHTML = `
       <div class="ns-row" style="align-items:center">
         <button class="menu_button" data-rb="toggle" style="flex:0 0 auto">📖 规则库（点开展开）</button>
-        <span data-rb="row" style="font-size:12px;opacity:.85"></span>
+        <span data-rb="stat" style="font-size:12px;opacity:.85"></span>
       </div>
       <div data-rb="body" style="display:none;border:1px solid var(--SmartThemeBorderColor,#555);border-radius:6px;padding:6px;margin:4px 0">
         <label>① 规则手册（粘贴全文 → 导入自动拆条目+配触发词）</label>
@@ -104,8 +105,9 @@ function decorateI2() {
         <div data-rb="stat" class="ne-status">就绪</div>
       </div>`;
     ota.insertAdjacentElement('beforebegin', blk);
+    /* 【v2.1修】此处不再引用 root —— 上一版因引用未定义变量导致嵌入中断、按钮无反应 */
     embed = {
-        blk, root,
+        blk,
         row: blk.querySelector('[data-rb="row"]'),
         body: blk.querySelector('[data-rb="body"]'),
         togBtn: blk.querySelector('[data-rb="toggle"]'),
@@ -154,7 +156,7 @@ function mapRules() {
         const right = c.sourceText.slice(tg.pos + tg.len, Math.min(c.sourceText.length, tg.pos + tg.len + anch));
         const scan = left + '\u0000' + right;
         const hits = probe.filter(e => (e.keys || []).some(kk => scan.includes(kk)));
-        lines.push(`第${k}点：` + (hits.length ? hits.map(e => `【${e.name}】${e.content}`).join(' ') : '（无命中——如需特定规则可在④手动编辑补充）'));
+        lines.push(`第${k}点：` + (hits.length ? hits.map(e => `【${e.name}】${e.content}`).join(' ') : '（无命中——如需特定规则可在④编辑补充）'));
         if (hits.length) hitPts++;
     }
     const block = TABLE_MARK + '\n' + lines.join('\n') + '\n' + TABLE_END + '\n\n';
