@@ -4,8 +4,9 @@
  * 规划层: 📋规则对应 → 《分点规则表》插总纲头 → 🧠生成方案连表读 → 每点主题按规则写
  * 执行层: 📤分发到方案 → 命中规则写各点备注(逐点提醒) + 自动撤除分点规则表(用完即撤)
  * 常驻层: ⤒ 常驻条目前插总纲头(每个点都带)
- * 导入(v3.2): 三档手动按钮(soft/hard/明文), 每次点击=1次AI调用, 无自动重试;
- *   soft/hard成功后条目内容unmask还原成原文入库; 触发词=AI提取(滤代号)+本地词表兜底
+ * v3修: ①导入掩码化(hard): 手册先代号化再送AI, 条目内容unmask还原成原文入库(修content_filter导入被拦)
+ *       ②触发词自动匹配: AI提取(滤掉代号形式) + 本地元素词表兜底
+ *       ③content_filter明确识别(#46)  ④失败路径状态显示加保护(#47)
  * 对 inject2 接触面 = 读写方案条目备注 + masterOutline 标记块 + 两个文本框显示同步(均已在蓝图申报)
  */
 import { project, save, llm, isRefusalLike, safeJSON } from './core.js';
@@ -35,7 +36,7 @@ let embed = null;
 
 export function html() {
     return `
-    <div class="ne-status">✅ 规则库的操作界面已全部嵌入 <b>I2 面板的总纲框上方</b>（默认折叠成一行，点「📖 规则库」展开）。使用节奏: 打标 → 📋规则对应 → 🧠生成方案 → 📤分发 → 逐点。导入为三档手动选择（soft/hard/明文），每次点击=1次调用，无自动重试。本模块不改任何子程序文件。</div>
+    <div class="ne-status">✅ 规则库的操作界面已全部嵌入 <b>I2 面板的总纲框上方</b>（默认折叠成一行，点「📖 规则库」展开）。使用节奏: 打标 → 📋规则对应 → 🧠生成方案 → 📤分发 → 逐点。导入已自动掩码(hard)防审核拦截。本模块不改任何子程序文件。</div>
     <div id="rb_stat" class="ne-status">状态: 待嵌入</div>`;
 }
 
@@ -89,12 +90,11 @@ function decorateI2() {
         <span data-rb="row" style="font-size:12px;opacity:.85"></span>
       </div>
       <div data-rb="body" style="display:none;border:1px solid var(--SmartThemeBorderColor,#555);border-radius:6px;padding:6px;margin:4px 0">
-        <label>① 规则手册（粘贴全文 → 下方三选一导入；每次点击=1次AI调用，失败即停不自动重试）</label>
-        <textarea id="rb_manual" class="text_pole textarea_compact" rows="3" placeholder="粘贴规则手册全文"></textarea>
+        <label>① 规则手册（粘贴全文 → 导入自动掩码+拆条目+配触发词）</label>
+        <textarea id="rb_manual" class="text_pole textarea_compact" rows="3" placeholder="粘贴规则手册全文（导入时自动掩码防拦截）"></textarea>
         <div class="ne-buttons">
-            <button id="rb_soft" class="menu_button">📥 soft导入</button>
-            <button id="rb_hard" class="menu_button">📥 hard导入</button>
-            <button id="rb_plain" class="menu_button">📝 明文导入</button>
+            <button id="rb_import" class="menu_button">📥 导入（掩码→AI拆条目→还原）</button>
+            <button id="rb_add" class="menu_button">➕ 手动加条目</button>
         </div>
         <label>② 条目库（全部可编辑；触发词留空=该条不参与探测分发）</label>
         <div id="rb_entries" class="ne-status" style="max-height:260px"></div>
@@ -136,9 +136,11 @@ function decorateI2() {
         if (open) embed.togBtn.textContent = '📖 规则库（点开展开）';
         else { refreshAll(); embed.togBtn.textContent = '📖 收起规则库'; }
     });
-    document.querySelector('#rb_soft').addEventListener('click', () => importWith('soft'));
-    document.querySelector('#rb_hard').addEventListener('click', () => importWith('hard'));
-    document.querySelector('#rb_plain').addEventListener('click', () => importWith('plain'));
+    document.querySelector('#rb_import').addEventListener('click', () => importManual());
+    document.querySelector('#rb_add').addEventListener('click', () => {
+        project().artifacts.rulebook.entries.push({ name: '新条目', keys: [], content: '', always: false });
+        save(); renderEntries(); refreshAll();
+    });
     document.querySelector('#rb_map').addEventListener('click', () => mapRules());
     document.querySelector('#rb_dist').addEventListener('click', () => distribute());
     document.querySelector('#rb_always').addEventListener('click', () => insertAlways());
@@ -148,81 +150,13 @@ function decorateI2() {
     refreshAll();
 }
 
-function setStat(m) {
+function setStat(m) { setStatSafe(m); }
+function setStatSafe(m) {
     try {
         if (embed && embed.statEl) { embed.statEl.textContent = m; return; }
         const d = document.querySelector('#rb_stat');
         if (d) d.textContent = m;
     } catch (e) { /* 显示失败不阻断主流程 */ }
-}
-
-/* ---- 导入(三档手动, 每次=1次调用, 无自动重试) ---- */
-async function importWith(level) {
-    const t = String(document.querySelector('#rb_manual').value || '').trim();
-    if (!t) { setStat('❌ 请先粘贴规则手册'); return; }
-    const lvName = level === 'plain' ? '明文' : level.toUpperCase();
-    setStat(`导入中: ${lvName} 送AI…`);
-    try {
-        let map = null;
-        let sendText = t;
-        if (level !== 'plain') {
-            const m = maskText(t, level);
-            map = m.map;
-            sendText = m.text;
-            setStat(`导入中: ${lvName}（已掩码${(m.codes || []).length}个词）送AI…`);
-        }
-        const raw = await llm(importPrompt(sendText), { label: `规则库导入·${lvName}` });
-        if (isRefusalLike(raw)) { setStat(`❌ ${lvName}被拦截——可试其他按钮，或换通道 / ➕手动建条目`); return; }
-        if (!raw || !String(raw).trim()) {
-            setStat(`❌ ${lvName}返回为空（疑似内容审核拦截）——可试其他按钮，或换通道 / ➕手动建条目`);
-            return;
-        }
-        const arr = parseEntries(raw);
-        if (!arr.length) {
-            setStat(`❌ ${lvName}返回无法解析成条目——可试其他按钮，或换通道 / ➕手动建条目。原文开头: ` + String(raw).slice(0, 100));
-            return;
-        }
-        const rb = project().artifacts.rulebook ??= { entries: [] };
-        let codes = 0;
-        rb.entries = arr.map(e => {
-            let content = String((e && e.content) || '').trim();
-            if (map) {
-                content = unmaskText(content, map);   /* 还原成原文入库(掩码只用于传输) */
-                codes += (content.match(/\[[A-Za-z]{1,3}\d{0,2}\]/g) || []).length;
-            }
-            const aiKeys = normKeys(e && e.keys).filter(k => !/\[[A-Za-z]{1,3}\d{0,2}\]/.test(k));
-            const localKeys = ELEM_WORDS.filter(w => content.includes(w));
-            const keys = Array.from(new Set([...aiKeys, ...localKeys])).slice(0, 8);
-            return {
-                name: String((e && e.name) || '条目').slice(0, 20),
-                keys,
-                content,
-                always: !!(e && e.always)
-            };
-        }).filter(e => e.name || e.content);
-        save();
-        /* 数据入库与显示刷新分离: 显示失败不影响已保存的条目 */
-        try { renderEntries(); refreshAll(); } catch (e) { console.error('[rulebook] 刷新显示失败', e); }
-        setStat(`✅ ${lvName}导入成功: ${rb.entries.length} 条目｜常驻 ${rb.entries.filter(e => e.always).length} 条｜触发词已自动匹配${codes ? `｜⚠ 残留代号${codes}处，可手动清理` : ''}`);
-    } catch (e) { setStat('❌ 导入失败: ' + ((e && e.message) || e)); }
-}
-
-function importPrompt(manualText) {
-    return `你是规则条目编辑器。把给定的"规则手册"拆分成结构化条目。手册中可能出现[字母]形式的敏感词代号——如出现请原样保留，不要还原，不要解释。只输出JSON数组（不要markdown、不要解释），每项：
-{"name":"条目名(≤12字)","keys":["触发词1","触发词2","触发词3"],"content":"该条目在手册中的原文(一字不改)","always":false}
-拆分规则：
-1. always=true 仅用于对所有注入点都适用的通用规范(如：逐点规范/变体分布/全局禁忌/关系进展原则)
-2. 其余条目 always=false，keys 从该条目内容里提取3~8个触发词(名词/动作/身体部位/玩法名)
-3. content=手册中对应段落的原文，一字不改；手册里嵌的"示例"单独拆一条(always=false)
-4. 按手册自然段落划分条目，不合并不相邻的内容
-只输出JSON数组。\n【规则手册】\n${manualText}`;
-}
-
-function parseEntries(raw) {
-    if (isRefusalLike(raw)) return [];
-    if (!raw || !String(raw).trim()) return [];
-    const arr = safeJSON(raw);
-    return Array.isArray(arr) ? arr : [];
 }
 
 /* ---- 规划层: 📋 规则对应到方案前 ---- */
@@ -308,6 +242,60 @@ function insertAlways() {
     else c.masterOutline = block + mo;
     save(); syncOutline(); refreshAll();
     embed.statEl.textContent = `✅ 常驻规则已前插 I2 总纲（${always.length}条）——条目更新后再次点击即按标记替换`;
+}
+
+/* ---- 导入（v3: 掩码化 → AI拆条目 → 还原原文入库 → 本地配触发词） ---- */
+async function importManual() {
+    const t = String(document.querySelector('#rb_manual').value || '').trim();
+    if (!t) { setStat('❌ 请先粘贴规则手册'); return; }
+    setStat('导入中: ① hard掩码(敏感词代号化)…');
+    try {
+        const m = maskText(t, 'hard');
+        const codeN = (m.codes || []).length;
+        setStat(`导入中: ② 送AI拆条目（已掩码${codeN}个敏感词）…`);
+        const raw = await llm(`你是规则条目编辑器。把给定的"规则手册"拆分成结构化条目。手册中的敏感词已代号化为[字母]形式——**代号原样保留，不要还原，不要解释代号**。只输出JSON数组（不要markdown、不要解释），每项：
+{"name":"条目名(≤12字)","keys":["触发词1","触发词2","触发词3"],"content":"该条目在手册中的原文(含代号,一字不改)","always":false}
+拆分规则：
+1. always=true 仅用于对所有注入点都适用的通用规范(如：逐点规范/变体分布/全局禁忌/关系进展原则)
+2. 其余条目 always=false，keys 从该条目内容里提取3~8个触发词(名词/动作/身体部位/玩法名)
+3. content=手册中对应段落的原文（含代号），一字不改；手册里嵌的"示例"单独拆一条(always=false)
+4. 按手册自然段落划分条目，不合并不相邻的内容
+只输出JSON数组。\n【规则手册·已掩码】\n${m.text}`, { label: '规则库导入' });
+        if (isRefusalLike(raw)) { setStat('❌ 被拦截: ' + String(raw || '').slice(0, 120)); return; }
+        /* 【#46】空返回/无法解析 → 明确指向内容审核 */
+        if (!raw || !String(raw).trim()) {
+            setStat('❌ AI返回为空——大概率被内容审核拦截(content_filter)。办法: 换通道重试 / 精简手册 / ➕手动建条目');
+            return;
+        }
+        const arr = safeJSON(raw);
+        if (!Array.isArray(arr) || !arr.length) {
+            setStat('❌ 导入失败: 返回内容无法解析成条目(疑似审核截断)。原文开头: ' + String(raw).slice(0, 120));
+            return;
+        }
+        const rb = project().artifacts.rulebook ??= { entries: [] };
+        let codes = 0;
+        rb.entries = arr.map(e => {
+            let content = String((e && e.content) || '').trim();
+            /* 还原掩码 → 条目库存原文 */
+            content = unmaskText(content, m.map);
+            /* 残留代号检查（AI抄写时可能弄丢括号导致还原不全） */
+            codes += (content.match(/\[[A-Za-z]{1,3}\d{0,2}\]/g) || []).length;
+            /* 触发词: AI提取(滤掉代号形式) + 本地元素词表匹配(基于还原后的原文) */
+            const aiKeys = normKeys(e && e.keys).filter(k => !/\[[A-Za-z]{1,3}\d{0,2}\]/.test(k));
+            const localKeys = ELEM_WORDS.filter(w => content.includes(w));
+            const keys = Array.from(new Set([...aiKeys, ...localKeys])).slice(0, 8);
+            return {
+                name: String((e && e.name) || '条目').slice(0, 20),
+                keys,
+                content,
+                always: !!(e && e.always)
+            };
+        }).filter(e => e.name || e.content);
+        save();
+        /* 显示刷新与数据入库分离: 显示失败不影响已保存的条目 */
+        try { renderEntries(); refreshAll(); } catch (e) { console.error('[rulebook] 刷新显示失败', e); }
+        setStat(`✅ 导入 ${rb.entries.length} 条（常驻 ${rb.entries.filter(e => e.always).length} 条）｜触发词已自动匹配${codes ? `｜⚠ 条目内容残留代号${codes}处，可手动清理` : ''}`);
+    } catch (e) { setStat('❌ 导入失败: ' + ((e && e.message) || e)); }
 }
 
 /* ---- 条目库渲染/编辑 ---- */
