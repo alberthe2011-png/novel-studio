@@ -8,7 +8,7 @@ const isRefusal = (raw) => !!raw && REFUSAL.test(raw) && !/[{\[]/.test(raw);
 
 export function html() {
     return `
-    <div class="ne-status">本步做什么：把小说按块切开，逐块提取【剧情/角色/场景/玩法】，最后合并成素材库。被拦截的块会自动降级重试。</div>
+    <div class="ne-status">本步做什么：把小说按块切开，逐块提取【剧情/角色/场景/玩法】，最后合并成素材库。被拦截的块会自动降级重试。解析范围=章节会话「确认选用」的范围（未选用=全文）。</div>
     <label>第一步：选择小说文件（txt/md，可多选，自动识别编码）</label>
     <button id="ex_file_btn" class="menu_button" style="width:100%">📂 选择小说文件</button>
     <input id="ex_file" type="file" accept=".txt,.md" multiple style="display:none" />
@@ -33,7 +33,7 @@ export function html() {
     <div class="ne-buttons">
         <button id="ex_dllog" class="menu_button">⬇ 下载解析日志（诊断用）</button>
     </div>
-    <label>📖 全文分页预览（核对全文是否完整载入，不影响解析）</label>
+    <label>📖 全文分页预览（核对原件是否完整载入，不影响解析）</label>
     <div class="ns-row">
         <span>每页字数
             <select id="ex_pgsize">
@@ -84,7 +84,6 @@ async function run(root) {
         const m = maskText(chunks[i], p.mask.level, p.mask.customWords);
         let raw = await llm(buildChunkPrompt(m, i + 1, chunks.length, p.meta.name, p.requirements, false), { label: '片段' + (i + 1) });
         if (isRefusalCheck(raw)) {
-            /* 【修复】被拦截(已自动降级)此前没有计数, 统计行恒显示 被拒0 */
             stat.refused++;
             st(`片段${i + 1}被拦截，自动降级重试…`);
             const m2 = maskText(chunks[i], 'hard', p.mask.customWords);
@@ -177,16 +176,16 @@ export function mount(root) {
     root.querySelector('#ex_req').value = p.requirements;
     const st = m => { root.querySelector('#ex_stat').textContent = m; };
 
-    function totalPages() { return Math.max(1, Math.ceil((p.artifacts.s1_text || '').length / pgSize)); }
+    function totalPages() { return Math.max(1, Math.ceil((p.artifacts.s1_full || p.artifacts.s1_text || '').length / pgSize)); }
     function renderPage() {
-        const t = p.artifacts.s1_text || '';
+        const t = p.artifacts.s1_full || p.artifacts.s1_text || '';
         const total = t.length;
         const tp = totalPages();
         if (pg > tp) pg = tp;
         if (pg < 1) pg = 1;
         const a = (pg - 1) * pgSize, b = Math.min(pg * pgSize, total);
         root.querySelector('#ex_pgview').textContent = t.slice(a, b) || '（尚无文本：先选择文件或粘贴）';
-        root.querySelector('#ex_pginfo').textContent = `第 ${pg}/${tp} 页｜本页覆盖第 ${a + 1}~${b} 字｜全文共 ${total} 字｜按每块${p.settings.chunkSize}字预计切块 ${Math.ceil(total / p.settings.chunkSize)} 个`;
+        root.querySelector('#ex_pginfo').textContent = `第 ${pg}/${tp} 页｜本页覆盖第 ${a + 1}~${b} 字｜原件共 ${total} 字｜按每块${p.settings.chunkSize}字预计切块 ${Math.ceil(total / p.settings.chunkSize)} 个`;
     }
 
     root.querySelector('#ex_file_btn').addEventListener('click', () => root.querySelector('#ex_file').click());
@@ -196,19 +195,23 @@ export function mount(root) {
         const texts = [];
         for (const f of files) texts.push(await readSmart(f));
         const joined = texts.join('\n\n');
+        /* 【批2】原件存档 s1_full(永不改写) + 会话工作文本 s1_text(默认=全文, 可在 S0·章节会话 改写范围) */
+        p.artifacts.s1_full = joined;
         p.artifacts.s1_text = joined;
         save();
         setStep('S1', 'done', `共${joined.length}字`);
         pg = 1; renderPage();
-        st(`✅ 全文 ${joined.length} 字已完整载入（用下方分页预览核对）。可以开始解析了。`);
+        st(`✅ 原件 ${joined.length} 字已完整载入（原件已存档，下方分页预览=原件核对）。可到「S0·章节会话」选章，或直接开始解析。`);
     });
     root.querySelector('#ex_text').addEventListener('change', () => {
         const v = root.querySelector('#ex_text').value.trim();
         if (v) {
-            p.artifacts.s1_text = v; save();
+            p.artifacts.s1_full = v;
+            p.artifacts.s1_text = v;
+            save();
             setStep('S1', 'done', `共${v.length}字`);
             pg = 1; renderPage();
-            st(`✅ 粘贴文本已载入，共 ${v.length} 字。可以开始解析了。`);
+            st(`✅ 粘贴文本 ${v.length} 字已载入（原件已存档）。可到「S0·章节会话」选章，或直接开始解析。`);
         }
     });
     root.querySelector('#ex_req').addEventListener('change', () => {
