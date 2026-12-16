@@ -1,4 +1,5 @@
 import { ext, project, save, bus, drawer, download, downloadJSON, newProject, llmTest } from './core.js';
+import * as S from './session.js';
 import * as A from './extractor.js';
 import * as B from './lexicon.js';
 import * as C from './characters.js';
@@ -12,13 +13,15 @@ import * as J from './inject2.js';
 import * as M from './i2dedup.js';
 import * as K from './inject3.js';
 import * as L from './inject4.js';
+import * as PV from './pagerview.js';
 
 
-const MODULES = [A, B, C, D, I, J, M, K, L, E, F, G, H];
+const MODULES = [S, A, B, C, D, I, J, M, K, L, PV, E, F, G, H];
 const ORDER = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const NAMES = { S1: '①导入解码', S2: '②解析', S3: '③玩法库', S4: '④角色语感', S5: '⑤章节规划', S6: '⑥变体', S7: '⑦卡锻造' };
 
 const TITLES = {
+    session: 'S0·章节会话（加载范围与原文逻辑）',
     extractor: 'A·解析（上传小说→自动提取素材）',
     lexicon: 'B·玩法库（互动玩法集合，可手动编辑）',
     characters: 'C·角色·语感（人物设定与状态卡）',
@@ -28,6 +31,7 @@ const TITLES = {
     i2dedup: 'I2·拼装去重（手动·强度记忆·不改inject2）',
     inject3: 'I3·密度注入（路线A·多点扩写·一次成稿）',
     inject4: 'I4·方案工作台（三方案·密度打标·范围分批·版本管理）',
+    pagerview: '输出分页（全局每页字数）',
     planner: 'E·章节规划（自动挑出性张力最高的片段编排成章）',
     packets: 'F·素材包（生成写作素材包，复制给你的LLM用）',
     cardforge: 'G·卡锻造（打包成酒馆角色卡，导入即用）',
@@ -93,7 +97,7 @@ function artifactFile(stepId) {
     const n = p.meta.name;
     const J = (o) => (o === null || o === undefined) ? null : JSON.stringify(o, null, 4);
     switch (stepId) {
-        case 'S1': return [`${n}_S1_标准文本.txt`, A.s1_text || null, 'text/plain'];
+        case 'S1': return [`${n}_S1_原文.txt`, A.s1_full || A.s1_text || null, 'text/plain'];
         case 'S2': return [`${n}_S2_五层IR.json`, J(A.s2_ir)];
         case 'S3': return [`${n}_S3_玩法库.json`, J(A.s3_lexicon)];
         case 'S4': return [`${n}_S4_角色档案.json`, J(A.s4_characters)];
