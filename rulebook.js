@@ -4,12 +4,12 @@
  * 规划层: 📋规则对应 → 《分点规则表》插总纲头 → 🧠生成方案连表读 → 每点主题按规则写
  * 执行层: 📤分发到方案 → 命中规则写各点备注(逐点提醒) + 自动撤除分点规则表(用完即撤)
  * 常驻层: ⤒ 常驻条目前插总纲头(每个点都带)
- * v2修: 导入兼容"触发词以文本返回"(修空触发词); 守卫提示改弹窗; 标记替换改用常量取长;
- *       全界面嵌入总纲上方
- * 【v2.1修】嵌入对象里误引用了不存在的变量 root(导致点击无反应)——已删除
+ * 导入梯队(v3.1): soft掩码 → 被拦自动hard → 仍拦给三条路(复用I2生成的梯队哲学);
+ *   条目内容unmask还原成原文入库(掩码失真只影响AI理解,不影响存储); 触发词=AI提取(滤代号)+本地词表兜底
  * 对 inject2 接触面 = 读写方案条目备注 + masterOutline 标记块 + 两个文本框显示同步(均已在蓝图申报)
  */
 import { project, save, llm, isRefusalLike, safeJSON } from './core.js';
+import { maskText, unmaskText } from './mask.js';
 
 export const id = 'rulebook';
 export const title = 'R·规则库（探测触发·三层规则模型）';
@@ -19,11 +19,23 @@ const TABLE_END = '【/分点规则】';
 const RULES_MARK = '【常驻规则】';
 const RULES_END = '【/常驻规则】';
 
+/* 本地元素词表: 导入后按条目原文自动匹配触发词的候选池(可手改) */
+const ELEM_WORDS = ['走光','窥视','偷窥','性幻想','春梦','亵玩','原味','舌吻','口交','臀交','足交','手交','性交','爱抚','舔舐','淫语','丝袜脚','丝袜','高跟鞋','内裤','胸罩','私处','小穴','阴唇','乳沟','乳头','乳房','臀部','大腿','鸡吧','裤裆','暴露','器官','快感','时间跨度','空间'];
+
+/* 【#47】状态显示统一走这里: 双保险, 显示失败绝不阻断主流程 */
+function setStat(m) {
+    try {
+        if (embed && embed.statEl) { embed.statEl.textContent = m; return; }
+        const d = document.querySelector('#rb_stat');
+        if (d) d.textContent = m;
+    } catch (e) { /* 显示失败不阻断 */ }
+}
+
 let embed = null;
 
 export function html() {
     return `
-    <div class="ne-status">✅ 规则库的操作界面已全部嵌入 <b>I2 面板的总纲框上方</b>（默认折叠成一行，点「📖 规则库」展开）。使用节奏: 打标 → 📋规则对应 → 🧠生成方案 → 📤分发 → 逐点。本模块不改任何子程序文件。</div>
+    <div class="ne-status">✅ 规则库的操作界面已全部嵌入 <b>I2 面板的总纲框上方</b>（默认折叠成一行，点「📖 规则库」展开）。使用节奏: 打标 → 📋规则对应 → 🧠生成方案 → 📤分发 → 逐点。导入已自动掩码（soft→hard 两级梯队防拦截）。本模块不改任何子程序文件。</div>
     <div id="rb_stat" class="ne-status">状态: 待嵌入</div>`;
 }
 
@@ -49,7 +61,7 @@ function i2cfg() {
 
 function escAttr(s) { return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 
-/* 【v2修】触发词兼容: 数组或"文本"都能识别(修导入后触发词全空的问题) */
+/* 触发词兼容: 数组或"文本"都能识别 */
 function normKeys(v) {
     if (Array.isArray(v)) return v.map(k => String(k).trim()).filter(Boolean);
     if (typeof v === 'string') return v.split(/[、,，;；\s]+/).map(x => x.trim()).filter(Boolean);
@@ -74,13 +86,13 @@ function decorateI2() {
     blk.innerHTML = `
       <div class="ns-row" style="align-items:center">
         <button class="menu_button" data-rb="toggle" style="flex:0 0 auto">📖 规则库（点开展开）</button>
-        <span data-rb="stat" style="font-size:12px;opacity:.85"></span>
+        <span data-rb="row" style="font-size:12px;opacity:.85"></span>
       </div>
       <div data-rb="body" style="display:none;border:1px solid var(--SmartThemeBorderColor,#555);border-radius:6px;padding:6px;margin:4px 0">
-        <label>① 规则手册（粘贴全文 → 导入自动拆条目+配触发词）</label>
-        <textarea id="rb_manual" class="text_pole textarea_compact" rows="3" placeholder="粘贴规则手册全文"></textarea>
+        <label>① 规则手册（粘贴全文 → 导入自动掩码+拆条目+配触发词；soft被拦自动换hard）</label>
+        <textarea id="rb_manual" class="text_pole textarea_compact" rows="3" placeholder="粘贴规则手册全文（导入自动掩码防拦截）"></textarea>
         <div class="ne-buttons">
-            <button id="rb_import" class="menu_button">📥 导入（AI拆条目+配触发词）</button>
+            <button id="rb_import" class="menu_button">📥 导入（掩码梯队→AI拆条目→还原）</button>
             <button id="rb_add" class="menu_button">➕ 手动加条目</button>
         </div>
         <label>② 条目库（全部可编辑；触发词留空=该条不参与探测分发）</label>
@@ -105,7 +117,6 @@ function decorateI2() {
         <div data-rb="stat" class="ne-status">就绪</div>
       </div>`;
     ota.insertAdjacentElement('beforebegin', blk);
-    /* 【v2.1修】此处不再引用 root —— 上一版因引用未定义变量导致嵌入中断、按钮无反应 */
     embed = {
         blk,
         row: blk.querySelector('[data-rb="row"]'),
@@ -138,7 +149,13 @@ function decorateI2() {
     refreshAll();
 }
 
-function setStat(m) { if (embed) embed.statEl.textContent = m; }
+function setStat(m) {
+    try {
+        if (embed && embed.statEl) { embed.statEl.textContent = m; return; }
+        const d = document.querySelector('#rb_stat');
+        if (d) d.textContent = m;
+    } catch (e) { /* 显示失败不阻断主流程 */ }
+}
 
 /* ---- 规划层: 📋 规则对应到方案前 ---- */
 function mapRules() {
@@ -225,32 +242,68 @@ function insertAlways() {
     embed.statEl.textContent = `✅ 常驻规则已前插 I2 总纲（${always.length}条）——条目更新后再次点击即按标记替换`;
 }
 
-/* ---- 导入 ---- */
-async function importManual() {
-    const t = String(document.querySelector('#rb_manual').value || '').trim();
-    if (!t) { setStat('❌ 请先粘贴规则手册'); return; }
-    setStat('导入中（AI拆条目+配触发词）…');
-    try {
-        const raw = await llm(`你是规则条目编辑器。把给定的"规则手册"拆分成结构化条目。只输出JSON数组（不要markdown、不要解释），每项：
-{"name":"条目名(≤12字)","keys":["触发词1","触发词2","触发词3"],"content":"该条目在手册中的原文(一字不改)","always":false}
+/* ---- 导入梯队(v3.1): soft → 被拦自动hard → 仍拦给三条路 ---- */
+function importPrompt(maskedText) {
+    return `你是规则条目编辑器。把给定的"规则手册"拆分成结构化条目。手册中的敏感词已代号化为[字母]形式——**代号原样保留，不要还原，不要解释代号**。只输出JSON数组（不要markdown、不要解释），每项：
+{"name":"条目名(≤12字)","keys":["触发词1","触发词2","触发词3"],"content":"该条目在手册中的原文(含代号,一字不改)","always":false}
 拆分规则：
 1. always=true 仅用于对所有注入点都适用的通用规范(如：逐点规范/变体分布/全局禁忌/关系进展原则)
 2. 其余条目 always=false，keys 从该条目内容里提取3~8个触发词(名词/动作/身体部位/玩法名)
-3. content=手册中对应段落的原文，一字不改；手册里嵌的"示例"单独拆一条(always=false)
+3. content=手册中对应段落的原文（含代号），一字不改；手册里嵌的"示例"单独拆一条(always=false)
 4. 按手册自然段落划分条目，不合并不相邻的内容
-只输出JSON数组。\n【规则手册】\n${t}`, { label: '规则库导入' });
-        if (isRefusalLike(raw)) { setStat('❌ 被拦截: ' + String(raw || '').slice(0, 120)); return; }
-        const arr = safeJSON(raw);
-        if (!Array.isArray(arr) || !arr.length) { setStat('❌ 导入失败: AI返回不是条目数组'); return; }
+只输出JSON数组。\n【规则手册·已掩码】\n${maskedText}`;
+}
+
+function parseEntries(raw) {
+    if (isRefusalLike(raw)) return [];
+    if (!raw || !String(raw).trim()) return [];
+    const arr = safeJSON(raw);
+    return Array.isArray(arr) ? arr : [];
+}
+
+async function importManual() {
+    const t = String(document.querySelector('#rb_manual').value || '').trim();
+    if (!t) { setStat('❌ 请先粘贴规则手册'); return; }
+    let m, raw, arr, usedLevel = '';
+    try {
+        /* 梯队1: soft */
+        setStat('导入中: ① soft掩码送AI…');
+        m = maskText(t, 'soft');
+        raw = await llm(importPrompt(m.text), { label: '规则库导入·soft' });
+        arr = parseEntries(raw);
+        if (arr.length) usedLevel = 'soft';
+        /* 梯队2: hard（soft被拦或解析失败才动用） */
+        if (!arr.length) {
+            setStat('soft被拦/解析失败 → ② 自动换 hard 掩码重试…');
+            m = maskText(t, 'hard');
+            raw = await llm(importPrompt(m.text), { label: '规则库导入·hard' });
+            arr = parseEntries(raw);
+            usedLevel = 'hard';
+            if (!arr.length) {
+                setStat('❌ soft/hard 两档均被拦或无法解析。三条路: ①点通道钮换线路重试 ②同义替换手册后重导 ③➕手动建条目');
+                return;
+            }
+        }
         const rb = project().artifacts.rulebook ??= { entries: [] };
-        rb.entries = arr.map(e => ({
-            name: String((e && e.name) || '条目').slice(0, 20),
-            keys: normKeys(e && e.keys),   /* 【v2修】文本/数组都兼容 */
-            content: String((e && e.content) || '').trim(),
-            always: !!(e && e.always)
-        })).filter(e => e.name || e.content);
-        save(); renderEntries(); refreshAll();
-        setStat(`✅ 导入 ${rb.entries.length} 条（常驻 ${rb.entries.filter(e => e.always).length} 条）——触发词与内容可手改`);
+        let codes = 0;
+        rb.entries = arr.map(e => {
+            let content = String((e && e.content) || '').trim();
+            content = unmaskText(content, m.map);   /* 还原成原文入库(掩码失真只影响AI理解,不影响存储) */
+            codes += (content.match(/\[[A-Za-z]{1,3}\d{0,2}\]/g) || []).length;
+            const aiKeys = normKeys(e && e.keys).filter(k => !/\[[A-Za-z]{1,3}\d{0,2}\]/.test(k));
+            const localKeys = ELEM_WORDS.filter(w => content.includes(w));
+            const keys = Array.from(new Set([...aiKeys, ...localKeys])).slice(0, 8);
+            return {
+                name: String((e && e.name) || '条目').slice(0, 20),
+                keys,
+                content,
+                always: !!(e && e.always)
+            };
+        }).filter(e => e.name || e.content);
+        save();
+        /* 数据入库与显示刷新分离: 显示失败不影响已保存的条目 */
+        try { renderEntries(); refreshAll(); } catch (e) { console.error('[rulebook] 刷新显示失败', e); }
+        setStat(`✅ 导入 ${rb.entries.length} 条（${usedLevel}档通过｜常驻 ${rb.entries.filter(e => e.always).length} 条）｜触发词已自动匹配${codes ? `｜⚠ 条目内容残留代号${codes}处，可手动清理` : ''}`);
     } catch (e) { setStat('❌ 导入失败: ' + ((e && e.message) || e)); }
 }
 
