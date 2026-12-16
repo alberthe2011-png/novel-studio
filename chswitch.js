@@ -2,7 +2,7 @@
  * 原理: 程序里所有用AI的步骤共用同一个"总开关"(ext.api.mode, 装在 🔌解析通道)
  * 本模块 = 在各生成按钮旁插入"遥控钮": 显示当前线路, 点击翻转; 与 🔌面板 双向联动(同一状态两处显示)
  * 布点: 一行一个目标(可扩充); 零定时器零轮询(纯事件驱动); 可整体拔除
- * v2: 目标清单新增 规则库·导入(#rb_import)
+ * v2: 目标清单 规则库导入 改指 #rb_soft（三按钮版）
  */
 import { ext, save } from './core.js';
 
@@ -19,7 +19,7 @@ const TARGETS = [
     { sel: '#pl_go',     note: 'E·规划 ⑤热点扫描' },
     { sel: '#pk_go',     note: 'F·素材包 📨生成' },
     { sel: '#vl_go',     note: 'D·变体 ✨生成原子' },
-    { sel: '#rb_import', note: '规则库 📥导入' }   /* 【v2新增】 */
+    { sel: '#rb_soft',   note: '规则库 📥soft导入' }   /* 【v2】原 #rb_import 改指 soft 钮 */
 ];
 
 export function html() {
