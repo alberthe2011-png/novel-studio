@@ -1,7 +1,8 @@
 /* 输出分页 · 统一外壳 —— 单向: 拉取模块输出 → 本地编辑/阅读/下载; 永不写回任何模块与工程数据
  * 目标清单一行一个(可扩充); 原框隐藏(模块照旧写入=原始输出); 就地显示"分页可编辑外壳"
  * ⟳ 拉取模块最新(覆盖外壳, 有编辑先确认); 原始视图=只读对照; 复制/下载=外壳编辑版
- * 批1.6修: 每次装载页内容后强制滚动/光标归顶(修"默认显示最下行"问题)
+ * 【#42】每次装载页内容后强制滚动/光标归顶
+ * 【本批】翻页钮移到左侧并加大, 页码缩小右移; 操作钮放第二行; 隐藏 I2 拼装区被替代的复制/下载
  */
 import { ext, project, save, download } from './core.js';
 
@@ -23,7 +24,7 @@ const SENT = '。！？…';
 
 export function html() {
     return `
-    <div class="ne-status">做什么: 统一接管下列输出框——原框隐藏(模块照旧写入=原始输出), 就地显示"分页可编辑外壳"。单向: 外壳内的编辑只存在本面板(复制/下载输出编辑版), 不写回任何模块与工程数据; 模块重新生成/切换视图后, 点该外壳的 ⟳ 拉取最新(外壳有修改会先确认)。折叠对应抽屉=外壳休眠(零开销)。每次装载新页内容都会自动回到页首。</div>
+    <div class="ne-status">做什么: 统一接管下列输出框——原框隐藏(模块照旧写入=原始输出), 就地显示"分页可编辑外壳"。单向: 外壳内的编辑只存在本面板(复制/下载输出编辑版), 不写回任何模块与工程数据; 模块重新生成/切换视图后, 点该外壳的 ⟳ 拉取最新(外壳有修改会先确认)。折叠对应抽屉=外壳休眠(零开销)。每次装载新页内容都会自动回到页首。翻页钮在左侧(加大), 页码在其右侧(缩小), 操作钮在第二行。I2 拼装区的复制/下载已隐藏(由本外壳的复制/下载替代)。</div>
     <div class="ns-row">
         <span>每页字数
             <select id="pv_size" class="text_pole">
@@ -39,6 +40,13 @@ export function html() {
 }
 
 export function mount(root) {
+    const css = document.createElement('style');
+    css.textContent = `
+      .pv-nav{font-size:16px !important;padding:8px 20px !important;min-width:70px}
+      .pv-page{font-size:11px !important;opacity:.75;white-space:nowrap;align-self:center;margin-left:6px}
+      /* 【本批】隐藏 I2 拼装区已被分页外壳替代的控件 */
+      #i2_copy, #i2_dl { display: none !important; }`;
+    document.head.appendChild(css);
     const sizeSel = root.querySelector('#pv_size');
     sizeSel.value = String(ext.pagerview.size || 2000);
     sizeSel.addEventListener('change', () => {
@@ -83,13 +91,15 @@ function decorateAll() {
         const shell = document.createElement('div');
         shell.innerHTML = `
           <div class="ns-row">
-            <button class="menu_button" data-act="prev" style="flex:0 0 44px">◀</button>
-            <span data-role="page" style="font-size:12px;min-width:90px;text-align:center">第1/1页</span>
-            <button class="menu_button" data-act="next" style="flex:0 0 44px">▶</button>
-            <button class="menu_button" data-act="mode" style="flex:0 0 90px">原始</button>
-            <button class="menu_button" data-act="sync" style="flex:0 0 150px">⟳ 拉取模块内容</button>
-            <button class="menu_button" data-act="copy" style="flex:0 0 120px">📋 复制全文</button>
-            <button class="menu_button" data-act="dl" style="flex:0 0 120px">⬇ 下载全文</button>
+            <button class="menu_button pv-nav" data-act="prev" title="上一页">◀</button>
+            <button class="menu_button pv-nav" data-act="next" title="下一页">▶</button>
+            <span class="pv-page" data-role="page">第1/1页</span>
+          </div>
+          <div class="ns-row">
+            <button class="menu_button" data-act="mode">原始</button>
+            <button class="menu_button" data-act="sync">⟳ 拉取模块内容</button>
+            <button class="menu_button" data-act="copy">📋 复制全文</button>
+            <button class="menu_button" data-act="dl">⬇ 下载全文</button>
           </div>
           <div data-role="raw" style="display:none;max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px;opacity:.85"></div>
           <textarea class="text_pole" data-role="editor" rows="${el.rows || 10}"></textarea>`;
@@ -105,9 +115,9 @@ function decorateAll() {
         };
         states.set(t.sel, st);
         st.editor.value = pageSlice(st);
-        /* 【批1.6修】新装载的内容强制从最上行显示 */
+        /* 【#42】装载后滚动/光标归顶 */
         st.editor.scrollTop = 0;
-        st.editor.setSelectionRange(0, 0);
+        try { st.editor.setSelectionRange(0, 0); } catch (e) {}
         st.editor.addEventListener('input', () => {
             if (st.timer) clearTimeout(st.timer);
             st.timer = setTimeout(() => commitEdit(t.sel), 400);
@@ -127,7 +137,7 @@ function refreshOne(sel) {
 
 function loadPage(st) {
     st.editor.value = pageSlice(st);
-    /* 【批1.6修】换内容后滚动/光标归顶, 修"显示最下行" */
+    /* 【#42】换内容后滚动/光标归顶 */
     st.editor.scrollTop = 0;
     try { st.editor.setSelectionRange(0, 0); } catch (e) {}
     st.pageSpan.textContent = `第${st.page}/${st.bounds.length - 1}页`;
