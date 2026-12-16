@@ -3,7 +3,7 @@
  *   ① 章节切分与"本次选用范围"——写 s1_text（下游 I2/I4/I 点「载入」自动取得所选范围，零改动生效）
  *   ② 原文逻辑三层（本章/选取/全文，懒生成+缓存+阅读）+ ⤒ 插入 I2 总纲开头（前插·禁覆盖·标记包裹）
  * 数据: s1_full=原件(永不改写) / s1_text=会话工作文本 / session={selected, logicScope, logic}
- * 边界: 不写任何子程序逻辑；唯一外部写入 = I2 总纲字段（前插式）
+ * 边界: 本模块不写任何子程序逻辑；唯一外部写入 = I2 总纲字段（前插式）
  */
 import { project, save, llm, isRefusalLike } from './core.js';
 
@@ -236,6 +236,9 @@ export function mount(root) {
         const block = `【原文逻辑·${docScope}】\n${docCore}\n【原文逻辑结束】\n\n`;
         c2.masterOutline = block + prev;
         save();
+        /* 【#44修】同步刷新 I2 总纲框显示——否则 🧠生成方案 读到旧文本会把逻辑块覆盖丢失 */
+        const ota = document.querySelector('#i2_outline');
+        if (ota) { const sc = ota.scrollTop; ota.value = c2.masterOutline; ota.scrollTop = sc; }
         const blocks = (c2.masterOutline.match(/【原文逻辑·/g) || []).length;
         $('#ss_master').textContent = `✅ 已前插（${docCore.length}字）｜I2总纲现${c2.masterOutline.length}字｜逻辑块${blocks}个${blocks > 1 ? '（存在多个逻辑块，建议删旧留新）' : ''}——到 I2 总纲框删减成要点`;
         stat('✅ 已插入 I2 总纲开头（你的原总纲内容保全在后，未被覆盖）');
