@@ -11,13 +11,14 @@ import * as H from './mask.js';
 import * as I from './injector.js';
 import * as J from './inject2.js';
 import * as M from './i2dedup.js';
+import * as R from './rulebook.js';
 import * as K from './inject3.js';
 import * as L from './inject4.js';
 import * as PV from './pagerview.js';
 import * as CS from './chswitch.js';
 
 
-const MODULES = [S, A, B, C, D, I, J, M, K, L, PV, CS, E, F, G, H];
+const MODULES = [S, A, B, C, D, I, J, M, R, K, L, PV, CS, E, F, G, H];
 const ORDER = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const NAMES = { S1: '①导入解码', S2: '②解析', S3: '③玩法库', S4: '④角色语感', S5: '⑤章节规划', S6: '⑥变体', S7: '⑦卡锻造' };
 
@@ -30,6 +31,7 @@ const TITLES = {
     injector: 'I·剧情注入（往NSFW场景织入新行为）',
     inject2: 'I2·多点注入（多处打标+总纲+方案+逐点织入）',
     i2dedup: 'I2·拼装去重（手动·强度记忆·不改inject2）',
+    rulebook: 'R·规则库（探测触发·分发到方案）',
     inject3: 'I3·密度注入（路线A·多点扩写·一次成稿）',
     inject4: 'I4·方案工作台（三方案·密度打标·范围分批·版本管理）',
     pagerview: '输出分页（全局每页字数）',
