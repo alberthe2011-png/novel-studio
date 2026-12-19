@@ -2,7 +2,7 @@
  * 原理: 程序里所有用AI的步骤共用同一个"总开关"(ext.api.mode, 装在 🔌解析通道)
  * 本模块 = 在各生成按钮旁插入"遥控钮": 显示当前线路, 点击翻转; 与 🔌面板 双向联动(同一状态两处显示)
  * 布点: 一行一个目标(可扩充); 零定时器零轮询(纯事件驱动); 可整体拔除
- * v3: 规则库目标从 📥导入(#rb_import) 改为 🎯生成分点规则(#rb_gen)
+ * v3: 目标清单新增 微型小说 📖扩写(#rb_novel)
  */
 import { ext, save } from './core.js';
 
@@ -15,6 +15,7 @@ const TARGETS = [
     { sel: '#i2_plan',   note: 'I2 🧠生成注入方案' },
     { sel: '#i2_go',     note: 'I2 ▶生成全部未完成点' },
     { sel: '#rb_gen',    note: '规则库 🎯生成分点规则' },
+    { sel: '#rb_novel',  note: '微型小说 📖扩写' },
     { sel: '#i3_go',     note: 'I3 🚀一次成稿' },
     { sel: '#i4_go',     note: 'I4 🚀成稿' },
     { sel: '#pl_go',     note: 'E·规划 ⑤热点扫描' },
