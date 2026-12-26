@@ -25,7 +25,7 @@ const NAMES = { S1: '①导入解码', S2: '②解析', S3: '③玩法库', S4: 
 const TITLES = {
     session: 'S0·章节会话（加载范围与原文逻辑）',
     extractor: 'A·解析（上传小说→自动提取素材）',
-    lexicon: 'B·玩法库（互动玩法集合，可手动编辑）',
+    lexicon: 'B·玩法锻造（文字→原子·全局共享·现场演化）',
     masterlib: '📚 总库管理（跨小说原子累积）',
     characters: 'C·角色·语感（人物设定与状态卡）',
     variants: 'D·变体工坊（玩法自动演变，如坐→躺）',
