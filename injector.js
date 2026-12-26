@@ -152,7 +152,7 @@ async function generate(root) {
         else acts.push(tt);
     });
     if (!acts.length) { st('至少定义一个要织入的行为（选原子或写自由描述）'); return; }
-    const atomDetail = atomObj ? JSON.stringify(atomObj, null, 2) : '';
+    const atomDetail = atomObjs.length ? JSON.stringify(atomObjs.length === 1 ? atomObjs[0] : atomObjs, null, 2) : '';
     const actText = acts.map((a, i) => `${i + 1}. ${a}`).join('\n');
     const IR = getIR();
     const L1 = IR.L1 || {};
