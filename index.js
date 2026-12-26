@@ -19,7 +19,7 @@ import * as L from './inject4.js';
 import * as PV from './pagerview.js';
 import * as CS from './chswitch.js';
 
-const MODULES = [S, A, B, ML, C, D, I, J, M, R, K, L, PV, CS, E, F, G, H];
+const MODULES = [S, A, B, PF, C, D, I, J, M, R, K, L, PV, CS, E, F, G, H];
 const ORDER = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const NAMES = { S1: '①导入解码', S2: '②解析', S3: '③玩法库', S4: '④角色语感', S5: '⑤章节规划', S6: '⑥变体', S7: '⑦卡锻造' };
 
@@ -27,6 +27,7 @@ const TITLES = {
     session: 'S0·章节会话（加载范围与原文逻辑）',
     extractor: 'A·解析（上传小说→自动提取素材）',
     lexicon: 'B·玩法锻造（文字→原子·全局共享·现场演化）',
+    playforge: 'P·玩法锻造（调整原库原子·跨工程总库）',
     masterlib: '📚 总库管理（跨小说原子累积）',
     characters: 'C·角色·语感（人物设定与状态卡）',
     variants: 'D·变体工坊（玩法自动演变，如坐→躺）',
