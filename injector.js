@@ -136,14 +136,13 @@ async function generate(root) {
     const words = Number(root.querySelector('#ij_words').value) || 0;
     const mode = root.querySelector('#ij_mode').value;
     const pool = getPool();
-    const ai = root.querySelector('#ij_atom').value;
-    let atomObj = null;
     const acts = [];
-    if (ai !== '') {
-        atomObj = pool[Number(ai)] || null;
-        if (atomObj) acts.push(atomObj.name + '：细节见【注入行为·结构化】');
-    }
-    root.querySelector('#ij_actions').value.split('\n').forEach(line => {
+    /* 【多原子】勾选的N个原子全部织入, 细节JSON整体进提示词 */
+    const atomObjs = [...root.querySelector('#ij_atom').selectedOptions]
+        .map(o => o.value).filter(v => v !== '')
+        .map(v => pool[Number(v)] || null).filter(Boolean);
+    atomObjs.forEach(a => acts.push(a.name + '：细节见【注入行为·结构化】'));
+    atomOb   root.querySelector('#ij_actions').value.split('\n').forEach(line => {
         const tt = line.trim(); if (!tt) return;
         const c1 = tt.indexOf(':'), c2 = tt.indexOf('：');
         let cut = -1;
