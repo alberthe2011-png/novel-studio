@@ -1,7 +1,8 @@
 import { ext, project, save, bus, drawer, download, downloadJSON, newProject, llmTest } from './core.js';
 import * as S from './session.js';
 import * as A from './extractor.js';
-import * as B from './playforge.js';
+import * as B from './lexicon.js';
+import * as PF from './playforge.js';
 import * as ML from './masterlib.js';
 import * as C from './characters.js';
 import * as D from './variants.js';
