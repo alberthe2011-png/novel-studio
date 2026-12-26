@@ -1,9 +1,16 @@
-﻿import { project, save, bus, llm, safeJSON, REFUSAL, download } from './core.js';
+import { project, save, bus, llm, safeJSON, REFUSAL, download } from './core.js';
 import { maskText, unmaskText, dict, LEGEND } from './mask.js';
 
 
 export const id = 'inject2';
 export const title = 'I2·多点注入（打标+总纲+方案+逐点织入）';
+
+/* 【多原子改造版】相对原版共5处改动(均带【多原子】标注):
+ * ① normalizePlanEntry: 原子字段兼容 原子s数组/原子数组/旧字符串 → 统一存 原子s
+ * ② genPlan 输出格式: 允许AI为每点填多个原子名
+ * ③ 新增 atomNamesOf/enrichAtoms: 逐点生成时把绑定原子的完整细节并入方案JSON(旧版只传名字, 模型看不到步骤)
+ * ④ savePlan: 原子校验兼容数组
+ * ⑤ 点表显示: 展示多原子名 */
 
 /* ================= 调参区 ================= */
 const MAX_TAGS_HARD = 20;
@@ -13,6 +20,7 @@ const DUP_NGRAM = 10;         // 复述检测 n-gram 长度
 const DUP_THRESHOLD = 0.2;    // 复述判定阈值(重合率)
 const MAX_SURPRISE = 2;       // 意外元素整跑上限(超限仅警告)
 const POOL_ATOM_TOP = 30;     // 原子库摘要截断数(按张力取前N)
+const ATOM_DETAIL_CAP = 5000; // 【多原子】逐点原子细节并入方案JSON的字数上限(超过降级为紧凑版)
 const FUNC_W = { '铺垫': 0.8, '升级': 1, '顶点': 1.3, '回退': 0.6, '喘息': 0.7, '意外': 0.7, '翻转': 0.9 };
 const FUNC_I = { '铺垫': [1, 3], '升级': [4, 6], '顶点': [7, 9], '回退': [3, 4], '喘息': [2, 4], '意外': [4, 7], '翻转': [5, 8] };
 const ARC_TEMPLATES = ['波浪', '双峰', '悬停', '拉锯', '意外中断', '骤冷骤热'];
@@ -250,11 +258,16 @@ function normalizePlanEntry(e, i, c, opts = {}) {
     const cd = c.candidates[i] || {};
     const sc = e.状态变化 || {};
     const zs = e.起止状态 || {};
+    /* 【多原子】原子字段兼容三种形态: 原子s数组 / 原子数组 / 原子字符串(旧方案), 统一存 原子s */
+    const atomsArr = Array.isArray(e.原子s) ? e.原子s.map(x => String(x).trim()).filter(Boolean)
+        : Array.isArray(e.原子) ? e.原子.map(x => String(x).trim()).filter(Boolean)
+        : (String(e.原子 || '').trim() ? [String(e.原子).trim()] : []);
     return {
         tag: i + 1,
         功能: fn,
         主题: String(e.主题 || ''),
-        原子: String(e.原子 || ''),
+        原子: atomsArr[0] || '',
+        原子s: atomsArr,
         主元素: String(e.主元素 || (cd.main && cd.main[0]) || ''),
         辅元素: String(e.辅元素 || ''),
         语言元素: String(e.语言元素 || (cd.verbal && cd.verbal[0]) || ''),
@@ -316,7 +329,9 @@ function renderPoints(root) {
         const s = RUNNING.has(k) ? '🔄 生成中…' : !r ? '⏳ 未生成' : r.status === 'ok'
             ? `✅ ${r.attempt} ${r.text.length}字${r.note ? ' ' + r.note : ''}`
             : `❌ ${r.note}`;
-        return `<div class="ns-row"><span style="flex:4;min-width:220px">第${k}点(${e.功能 || '自由'})｜强度${e.强度值}·约${e.字数}字｜${e.主元素 || e.原子 || '总纲驱动'}｜${e.主题 || ''}<br>${s}</span><button class="menu_button" data-rk="${k}" style="flex:0 0 96px">🔄 重生成</button></div>`;
+        /* 【多原子】点表展示该点绑定的全部原子名 */
+        const atomsShow = (Array.isArray(e.原子s) && e.原子s.length) ? e.原子s.join('/') : (e.原子 || '');
+        return `<div class="ns-row"><span style="flex:4;min-width:220px">第${k}点(${e.功能 || '自由'})｜强度${e.强度值}·约${e.字数}字｜${atomsShow || e.主元素 || '总纲驱动'}｜${e.主题 || ''}<br>${s}</span><button class="menu_button" data-rk="${k}" style="flex:0 0 96px">🔄 重生成</button></div>`;
     }).join('');
     el.querySelectorAll('button[data-rk]').forEach(b => b.addEventListener('click', async () => {
         if (running2) { stat(root, '⏳ 已有任务运行中, 请等待完成'); return; }
@@ -487,8 +502,8 @@ ${parts[3] || '（空）'}
 【注入点邻域·代号】(为每点摘出"既有节点": 前后锚中已发生的关键事件, 注入不得覆盖)
 ${parts[1] || '（无）'}
 只输出JSON(不带markdown, 不带解释):
-{"弧线模板":"${fixed ? tpl : 'auto或所选名'}","弧线":"整段弧线一句话","points":[{"tag":1,"功能":"铺垫|升级|顶点|回退|喘息|意外|翻转|可空","主题":"具体画面, 不写抽象词","原子":"可空","主元素":"可空","辅元素":"可空","语言元素":"可空","回忆事件":"可空","意外":"可空","谁主动":"可空","强度值":5,"含台词":true,"状态变化":{"温度":0,"衣物状态":"","筹码":""},"既有节点":["关键事件"],"起止状态":{"始":"本点开始时衣物/姿势/位置","止":"本点结束时状态"},"承上":"可空","启下":"可空","备注":"可空"}]}
-规则: points恰${N}个且tag=1..${N}; 一切以总纲为最高依据, 总纲已明确的玩法/画面/节奏直接采用; 强度值在功能档内(铺垫1-3/升级4-6/顶点7-9/回退3-4/喘息2-4/意外4-7/翻转5-8, 功能为空用4-6); 字数不用输出(程序按功能定权, 功能为空用基础字数); 意外最多${MAX_SURPRISE}处且不落顶点; 各点"起止状态"首尾相接成时间线。`;
+{"弧线模板":"${fixed ? tpl : 'auto或所选名'}","弧线":"整段弧线一句话","points":[{"tag":1,"功能":"铺垫|升级|顶点|回退|喘息|意外|翻转|可空","主题":"具体画面, 不写抽象词","原子s":["可空·可多个原子名"],"主元素":"可空","辅元素":"可空","语言元素":"可空","回忆事件":"可空","意外":"可空","谁主动":"可空","强度值":5,"含台词":true,"状态变化":{"温度":0,"衣物状态":"","筹码":""},"既有节点":["关键事件"],"起止状态":{"始":"本点开始时衣物/姿势/位置","止":"本点结束时状态"},"承上":"可空","启下":"可空","备注":"可空"}]}
+规则: points恰${N}个且tag=1..${N}; 一切以总纲为最高依据, 总纲已明确的玩法/画面/节奏直接采用; 强度值在功能档内(铺垫1-3/升级4-6/顶点7-9/回退3-4/喘息2-4/意外4-7/翻转5-8, 功能为空用4-6); 字数不用输出(程序按功能定权, 功能为空用基础字数); 意外最多${MAX_SURPRISE}处且不落顶点; 各点"起止状态"首尾相接成时间线; 原子s可填多个原子名(从【可用玩法原子·代号】里选, 名字原样照抄), 程序会在逐点生成时自动带上这些原子的完整步骤细节。`;
     let raw = await llm(prompt, { label: '注入方案' });
     report(root, '🧩 解析返回中…');
     let j = null;
@@ -528,7 +543,10 @@ function savePlan(root) {
         if (pts.length !== c.tags.length) throw new Error(`points数量(${pts.length})与标签数(${c.tags.length})不一致`);
         const warns = [];
         const names = new Set(getPool().map(a => a.name));
-        pts.filter(x => x && x.原子 && !names.has(x.原子)).forEach(x => warns.push(`原子"${x.原子}"不在联合池(将按自由描述处理)`));
+        /* 【多原子】原子校验兼容 原子s数组 与 旧字符串 */
+        const atomNamesOf = x => (Array.isArray(x && x.原子s) && x.原子s.length) ? x.原子s.map(String) : (x && x.原子 ? [String(x.原子)] : []);
+        [...new Set(pts.flatMap(atomNamesOf).filter(Boolean))].filter(nm => !names.has(nm))
+            .forEach(nm => warns.push(`原子"${nm}"不在联合池(将按名字自由发挥)`));
         const meta = c.planMeta ??= { 意外预算: MAX_SURPRISE };
         if (!Array.isArray(d)) {
             meta.弧线模板 = String(d.弧线模板 || meta.弧线模板 || 'auto');
@@ -543,7 +561,7 @@ function savePlan(root) {
         pts.filter(x => x && x.意外 && x.功能 === '顶点').forEach(() => warns.push('意外落在顶点功能点(建议挪走)'));
         c.plan = pts.map((x, i) => normalizePlanEntry(x, i, c, { forceFn: false, respectWords: true }));
         c.planMeta.总字数 = c.plan.reduce((s, x) => s + x.字数, 0);
-        const mains = c.plan.map(x => x.主元素 || x.原子 || '').filter(Boolean);
+        const mains = c.plan.map(x => x.主元素 || (x.原子s && x.原子s[0]) || x.原子 || '').filter(Boolean);
         const dupm = [...new Set(mains.filter((v, i) => mains.indexOf(v) !== i))];
         if (dupm.length) warns.push(`主元素重复: ${dupm.join('、')}`);
         save(); renderCurve(root); renderPoints(root);
@@ -552,6 +570,26 @@ function savePlan(root) {
 }
 
 /* ================= 逐点生成 ================= */
+/* 【多原子】取某点绑定的全部原子名(兼容 原子s数组 与 旧字符串) */
+function atomNamesOf(entry) {
+    return (Array.isArray(entry && entry.原子s) && entry.原子s.length)
+        ? entry.原子s.map(x => String(x).trim()).filter(Boolean)
+        : (entry && entry.原子 ? [String(entry.原子).trim()] : []).filter(Boolean);
+}
+/* 【多原子】把该点绑定原子的完整细节并入方案JSON——旧版只传名字, 模型看不到步骤级内容(固化主因);
+ * 只改本地副本(PJ), 不写回 c.plan; 超预算时降级为紧凑版(六维+步骤行) */
+function enrichAtoms(entry) {
+    const nms = atomNamesOf(entry);
+    if (!nms.length) return entry;
+    const pool = getPool();
+    const dets = nms.map(nm => pool.find(a => a.name === nm)).filter(Boolean);
+    if (!dets.length) return entry;
+    let dets2 = dets;
+    if (JSON.stringify(dets).length > ATOM_DETAIL_CAP)
+        dets2 = dets.map(a => ({ name: a.name, tension: a.tension ?? a.张力值, six: a.six, steps: a.steps || (a.beats || []).map(b => (b.title ? b.title + '：' : '') + (b.detail || b)) }));
+    return { ...entry, 原子细节: dets2 };
+}
+
 function contractText(k) {
     const c = cfg();
     const prev = (c.plan || [])[k - 2];
@@ -592,7 +630,7 @@ async function runPoint(root, k, quiet) {
         const L1 = IR.L1 || {};
         const SP0 = speechOf(hero) || '（无）';
         const SA0 = ((L1.samples || []).map(s => '- ' + s).join('\n')) || '（无）';
-        const PJ0 = JSON.stringify(entry, null, 1);
+        const PJ0 = JSON.stringify(enrichAtoms(entry), null, 1);
         const OL0 = c.masterOutline || '（无）';
         const AR0 = `${(c.planMeta || {}).弧线模板 || ''}｜弧线:${(c.planMeta || {}).弧线 || ''}｜本点:${entry.功能 || '按总纲'}${(c.plan || [])[k - 2] ? `｜前邻:${c.plan[k - 2].功能 || '自由'}` : ''}${(c.plan || [])[k] ? `｜后邻:${c.plan[k].功能 || '自由'}` : ''}｜(第${k}/${c.plan.length}点)`;
         const CT0 = contractText(k);
@@ -601,7 +639,9 @@ async function runPoint(root, k, quiet) {
             ? [['plain', '明文'], ['masked-soft', '掩码soft'], ['masked-hard', '掩码hard']]
             : [['masked-soft', '掩码soft'], ['masked-hard', '掩码hard'], ['plain', '明文']];
         const target = entry.字数 || 400;
-        const refElems = [entry.主元素 && '主:' + entry.主元素, entry.辅元素 && '辅:' + entry.辅元素, entry.语言元素 && '语言:' + entry.语言元素, entry.回忆事件 && '回忆/事件:' + entry.回忆事件, entry.意外 && '意外:' + entry.意外].filter(Boolean).join('；');
+        /* 【多原子】参考元素里带上全部原子名 */
+        const an0 = atomNamesOf(entry);
+        const refElems = [an0.length ? '原子:' + an0.join('/') : '', entry.主元素 && '主:' + entry.主元素, entry.辅元素 && '辅:' + entry.辅元素, entry.语言元素 && '语言:' + entry.语言元素, entry.回忆事件 && '回忆/事件:' + entry.回忆事件, entry.意外 && '意外:' + entry.意外].filter(Boolean).join('；');
         let lastRaw = '';
         for (const [attempt, label] of attempts) {
             let feedback = '';
