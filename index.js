@@ -2,6 +2,7 @@ import { ext, project, save, bus, drawer, download, downloadJSON, newProject, ll
 import * as S from './session.js';
 import * as A from './extractor.js';
 import * as B from './lexicon.js';
+import * as ML from './masterlib.js';
 import * as C from './characters.js';
 import * as D from './variants.js';
 import * as E from './planner.js';
@@ -17,8 +18,7 @@ import * as L from './inject4.js';
 import * as PV from './pagerview.js';
 import * as CS from './chswitch.js';
 
-
-const MODULES = [S, A, B, C, D, I, J, M, R, K, L, PV, CS, E, F, G, H];
+const MODULES = [S, A, B, ML, C, D, I, J, M, R, K, L, PV, CS, E, F, G, H];
 const ORDER = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
 const NAMES = { S1: '①导入解码', S2: '②解析', S3: '③玩法库', S4: '④角色语感', S5: '⑤章节规划', S6: '⑥变体', S7: '⑦卡锻造' };
 
@@ -26,6 +26,7 @@ const TITLES = {
     session: 'S0·章节会话（加载范围与原文逻辑）',
     extractor: 'A·解析（上传小说→自动提取素材）',
     lexicon: 'B·玩法库（互动玩法集合，可手动编辑）',
+    masterlib: '📚 总库管理（跨小说原子累积）',
     characters: 'C·角色·语感（人物设定与状态卡）',
     variants: 'D·变体工坊（玩法自动演变，如坐→躺）',
     injector: 'I·剧情注入（往NSFW场景织入新行为）',
