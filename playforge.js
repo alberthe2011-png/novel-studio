@@ -238,8 +238,7 @@ function renderSetOpts() {
     const prevS = sel.value, prevT = tgt.value;
     sel.innerHTML = sets.map(s => `<option value="${escAttr(s.name)}">${esc(s.name)}(${s.atoms.length})</option>`).join('') || '<option value="">（无库——先在B面板导入）</option>';
     const hasForge = sets.some(s => s.name === '锻造');
-    tgt.innerHTML = sets.map(s => `<option value="${escAttr(s.name)}">${esc(s.name)}</option>).join('')` + `${hasForge ? '' : '<option value="锻造">锻造(新建)</option>'}<option value="__new">➕新库…</option>`;
-    if (prevS && sets.some(s => s.name === prevS)) sel.value = prevS;
+    tgt.innerHTML = sets.map(s => `<option value="${escAttr(s.name)}">${esc(s.name)}</option>`).join('') + `${hasForge ? '' : '<option value="锻造">锻造(新建)</option>'}<option value="__new">➕新库…</option>`;    if (prevS && sets.some(s => s.name === prevS)) sel.value = prevS;
     if (prevT && (sets.some(s => s.name === prevT) || prevT === '__new')) tgt.value = prevT; else tgt.value = hasForge ? '锻造' : '锻造';
     renderAtomSel();
 }
