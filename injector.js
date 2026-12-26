@@ -33,8 +33,8 @@ export function html() {
     <label>待改写片段（这段会被整体改写；也可直接手动粘贴任意片段，含你自己生成的内容）</label>
     <textarea id="ij_frag" class="text_pole textarea_compact" rows="8"></textarea>
     <label>第二步：定义要织入的新行为（玩法原子和自由描述可叠加）</label>
-    <label>从玩法库选原子</label>
-    <select id="ij_atom"><option value="">（不选，纯自由描述）</option></select>
+    <label>从玩法库选原子（按住Ctrl可多选, 多原子会串联织入）</label>
+    <select id="ij_atom" multiple size="4"><option value="">（不选，纯自由描述）</option></select>
     <label>自由描述（每行一个行为: 名称: 简述）</label>
     <textarea id="ij_actions" class="text_pole textarea_compact" rows="5" placeholder="舌吻: 由男方率先，从耳后游走到唇上
 胸部爱抚: 隔着布料渐进到探入"></textarea>
