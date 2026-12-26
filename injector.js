@@ -1,3 +1,7 @@
+/* 【多原子改造版】相对原版共2处改动(均带【多原子】标注):
+ * ① html: 原子下拉改为 multiple 多选(Ctrl多选, 多原子串联织入)
+ * ② generate: 勾选的N个原子全部织入; 细节JSON整体进【注入行为·结构化】(1个=对象, 多个=数组)
+ */
 import { project, save, bus, download, llm, REFUSAL } from './core.js';
 import { maskText, unmaskText } from './mask.js';
 
@@ -136,13 +140,13 @@ async function generate(root) {
     const words = Number(root.querySelector('#ij_words').value) || 0;
     const mode = root.querySelector('#ij_mode').value;
     const pool = getPool();
-    const acts = [];
     /* 【多原子】勾选的N个原子全部织入, 细节JSON整体进提示词 */
     const atomObjs = [...root.querySelector('#ij_atom').selectedOptions]
         .map(o => o.value).filter(v => v !== '')
         .map(v => pool[Number(v)] || null).filter(Boolean);
+    const acts = [];
     atomObjs.forEach(a => acts.push(a.name + '：细节见【注入行为·结构化】'));
-    atomOb   root.querySelector('#ij_actions').value.split('\n').forEach(line => {
+    root.querySelector('#ij_actions').value.split('\n').forEach(line => {
         const tt = line.trim(); if (!tt) return;
         const c1 = tt.indexOf(':'), c2 = tt.indexOf('：');
         let cut = -1;
@@ -152,6 +156,7 @@ async function generate(root) {
         else acts.push(tt);
     });
     if (!acts.length) { st('至少定义一个要织入的行为（选原子或写自由描述）'); return; }
+    /* 【多原子】1个=单对象JSON, 多个=数组整体JSON */
     const atomDetail = atomObjs.length ? JSON.stringify(atomObjs.length === 1 ? atomObjs[0] : atomObjs, null, 2) : '';
     const actText = acts.map((a, i) => `${i + 1}. ${a}`).join('\n');
     const IR = getIR();
@@ -163,7 +168,7 @@ async function generate(root) {
 
     const attempts = genMode === 'plain'
         ? [['plain', '明文'], ['masked-soft', '掩码soft'], ['masked-hard', '掩码hard']]
-        : [['masked-soft', '掩码soft'], ['masked-hard', '掩码hard']];
+        : [['masked-soft', '掩码soft'], ['masked-hard', '掩码hard'], ['plain', '明文']];
 
     injRunning = true;
     root.querySelector('#ij_build').disabled = true;
