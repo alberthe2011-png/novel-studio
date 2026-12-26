@@ -1,5 +1,5 @@
-/* P·玩法锻造 — 原库原子调整层 + 跨工程总库
- * 架构(定稿): B·玩法库(lexicon.js) 仍是唯一"联合池"provider, 本模块不注册 'lexicon:pool' → 零冲突
+/* P·玩法锻造 — 原库原子调整层 + 跨工程总库（修正版）
+ * 架构: B·玩法库(lexicon.js) 仍是唯一"联合池"provider, 本模块不注册 'lexicon:pool' → 零冲突
  * 调整 = 原位替换工程内 s3_lexicon 的原子; 替换前原版快照自动进总库, 可一键还原
  * 总库 = ext 级中转站(收进/交付/导出/导入), 不进池、无勾选语义
  * 文字锻造的新原子写入工程内「锻造」库 → 自动进联合池, 下游立即可用
@@ -33,7 +33,7 @@ const deep = o => JSON.parse(JSON.stringify(o));
 const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const escAttr = x => String(x ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const encKey = (set, sel) => encodeURIComponent(set + '\u0001' + sel);
-const decKey = k => { const [set, sel] = String(decodeURIComponent(k)).split('\u0001'); return { set, sel }; };
+const decKey = k => { const [set = '', sel = ''] = String(decodeURIComponent(k)).split('\u0001'); return { set, sel }; };
 const selOf = a => (a && a.id) ? 'i:' + a.id : 'n:' + (a ? a.name : '');
 const beatsN = a => (a && Array.isArray(a.beats) && a.beats.length) ? a.beats.length : ((a && Array.isArray(a.steps)) ? a.steps.length : 0);
 
@@ -79,7 +79,12 @@ export function normalizeAtom(raw) {
         tags: toArr(grab('tags', '标签')),
         six, beats,
         steps: beats.map(b => (b.detail ? `${b.title}：${b.detail}` : b.title)),
-        arc: { 铺垫: String(arcRaw.铺垫 ?? arcRaw.setup ?? '').trim(), 加速: String(arcRaw.加速 ?? arcRaw.rise ?? '').trim(), 高潮: String(arcRaw.高潮 ?? arcRaw.climax ?? '').trim(), 失败态: String(arcRaw.失败态 ?? arcRaw.fail ?? '').trim() },
+        arc: {
+            铺垫: String(arcRaw.铺垫 ?? arcRaw.setup ?? '').trim(),
+            加速: String(arcRaw.加速 ?? arcRaw.rise ?? '').trim(),
+            高潮: String(arcRaw.高潮 ?? arcRaw.climax ?? '').trim(),
+            失败态: String(arcRaw.失败态 ?? arcRaw.fail ?? '').trim()
+        },
         endState: String(grab('endState', '结束状态') ?? '').trim()
     };
     const verbatim = toArr(grab('verbatim', '关键句', '保真句'));
@@ -111,7 +116,7 @@ function addAtoms(setName, arr) {
 }
 function commit() { save(); bus.emit('lexicon:updated'); staleAfter('S3'); }
 
-/* ================= 总库(快照/收进) ================= */
+/* ================= 总库快照 ================= */
 function snapFor(setName, atom) {
     const pn = project().meta.name;
     const base = atom && atom.pfBase ? String(atom.pfBase) : '';
@@ -121,7 +126,7 @@ function snapFor(setName, atom) {
         .sort((a, b) => b.ts - a.ts)[0] || null;
 }
 
-/* ================= 掩码梯队生成（soft→hard） ================= */
+/* ================= 掩码梯队生成（soft→hard, 拦截自动换档） ================= */
 function maskCfg() { const p = project(); p.mask ??= { level: 'soft', customWords: [] }; return p.mask; }
 async function ladderJSON(payload, promptOf, label) {
     const mk = maskCfg();
@@ -149,7 +154,7 @@ const DEEPEN_PROMPT = (txt, legend) => `你是玩法原子深化器。把给定�
 【原子·已掩码】
 ${txt}`;
 
-const REWRITE_PROMPT = (dir) => (txt, legend) => `你是玩法原子改写器。按用户的【方向】对给定原子做变形改写(换核心动作/换节奏/换主导关系均可), 但保持原子结构完整。只输出一个JSON对象(字段同上)。
+const REWRITE_PROMPT = (dir) => (txt, legend) => `你是玩法原子改写器。按用户的【方向】对给定原子做变形改写(换核心动作/换节奏/换主导关系均可), 但保持原子结构完整。只输出一个JSON对象(字段同深化格式)。
 铁律:
 1. beats 保持 5~10 步与完整弧线; 每步 detail 2~4句具体身体动作; reactions/verbal/clothes 同深化标准
 2. 改写后必须仍是"同一玩法的变体", 不得变成另一个毫无关系的玩法
@@ -238,8 +243,9 @@ function renderSetOpts() {
     const prevS = sel.value, prevT = tgt.value;
     sel.innerHTML = sets.map(s => `<option value="${escAttr(s.name)}">${esc(s.name)}(${s.atoms.length})</option>`).join('') || '<option value="">（无库——先在B面板导入）</option>';
     const hasForge = sets.some(s => s.name === '锻造');
-    tgt.innerHTML = sets.map(s => `<option value="${escAttr(s.name)}">${esc(s.name)}</option>`).join('') + `${hasForge ? '' : '<option value="锻造">锻造(新建)</option>'}<option value="__new">➕新库…</option>`;    if (prevS && sets.some(s => s.name === prevS)) sel.value = prevS;
-    if (prevT && (sets.some(s => s.name === prevT) || prevT === '__new')) tgt.value = prevT; else tgt.value = hasForge ? '锻造' : '锻造';
+    tgt.innerHTML = sets.map(s => `<option value="${escAttr(s.name)}">${esc(s.name)}</option>`).join('') + `${hasForge ? '' : '<option value="锻造">锻造(新建)</option>'}<option value="__new">➕新库…</option>`;
+    if (prevS && sets.some(s => s.name === prevS)) sel.value = prevS;
+    if (prevT && (sets.some(s => s.name === prevT) || prevT === '__new')) tgt.value = prevT; else tgt.value = '锻造';
     renderAtomSel();
 }
 
@@ -299,7 +305,7 @@ function loadEditor() {
     MROOT.querySelector('#pf_ed_vault').addEventListener('click', () => collectEd());
     renderEditorInfo();
     box.scrollIntoView({ block: 'nearest' });
-    stat(`✅ 已载入「${locateAtom(ED.set, decKey(ED.key).sel).atom.name}」`);
+    stat(`✅ 已载入「${loc.atom.name}」`);
 }
 
 /* ================= ② 动作 ================= */
@@ -313,10 +319,9 @@ function saveReplace() {
     const cur = loc.atom;
     const next = normalizeAtom(j);
     next.id = cur.id || next.id;                    /* 保持 id 血缘 */
-    if (!cur.pfBase) next.pfBase = cur.pfBase || cur.id || cur.name;   /* 血缘锚: 还原/再调整都认它 */
-    else next.pfBase = cur.pfBase;
+    next.pfBase = cur.pfBase || cur.id || cur.name; /* 血缘锚: 还原/再调整都认它 */
     next.pfAdj = Date.now();
-    if (!snapFor(ED.set, cur))                      /* 只存第一次的原版; 中间版不覆盖(还原永远回到真原版) */
+    if (!snapFor(ED.set, cur))                      /* 只存第一次的原版; 还原永远回到真原版 */
         pf().vault.push({ vid: mkId(), ts: Date.now(), kind: 'snap', src: { project: project().meta.name, set: ED.set }, baseId: cur.id || '', baseName: cur.name, atom: deep(cur) });
     loc.set.atoms[loc.idx] = next;
     commit();
@@ -325,7 +330,6 @@ function saveReplace() {
     const selA = MROOT.querySelector('#pf_atom');
     if ([...selA.options].some(o => o.value === nk)) { selA.value = nk; ED.key = nk; }
     renderEditorInfo();
-    /* 编辑器JSON刷新为已保存版 */
     MROOT.querySelector('#pf_ed_json').value = JSON.stringify(next, null, 2);
     edStat(`✅ 已原位替换「${next.name}」（${beatsN(next)}步）｜原版快照在总库可还原——下游(I/I2/卡锻造等)立即生效`);
     stat(`✅ 已替换「${next.name}」`);
@@ -338,11 +342,11 @@ async function aiTune(promptOf, label, verb) {
     const base = (j && !Array.isArray(j)) ? j : (locateAtom(ED.set, decKey(ED.key).sel) || {}).atom;
     if (!base) { edStat('❌ 当前JSON无法解析且找不到原原子'); return; }
     const btn = verb === '深化' ? MROOT.querySelector('#pf_ed_deep') : MROOT.querySelector('#pf_ed_rewri');
-    btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = (verb === '深化' ? '⏳ 深化中…' : '⏳ 改写中…');
+    btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = verb === '深化' ? '⏳ 深化中…' : '⏳ 改写中…';
     edStat(`${verb}中(自动掩码)…`);
     try {
         const out = await ladderJSON(JSON.stringify(base, null, 1), promptOf, label);
-        if (!out) { edStat(`❌ 两档掩码均被拦截——可换通道/弱化措辞后重试`); return; }
+        if (!out) { edStat('❌ 两档掩码均被拦截——可换通道/弱化措辞后重试'); return; }
         const nat = normalizeAtom(out);
         nat.id = base.id || nat.id;
         if (base.pfBase) nat.pfBase = base.pfBase;
@@ -373,7 +377,7 @@ function restoreEd() {
     if ([...selA.options].some(o => o.value === nk)) { selA.value = nk; ED.key = nk; }
     MROOT.querySelector('#pf_ed_json').value = JSON.stringify(restored, null, 2);
     renderEditorInfo();
-    edStat(`↩ 已还原为原版（快照保留在总库）`);
+    edStat('↩ 已还原为原版（快照保留在总库）');
     stat(`↩ 已还原「${restored.name}」`);
 }
 
@@ -412,9 +416,9 @@ async function pfForge() {
 
 function renderPrev(arr) {
     const el = MROOT.querySelector('#pf_prev');
-    el.innerHTML = `<label>预览（勾选后入库到上方「入库到」所选库）</label>` +
+    el.innerHTML = '<label>预览（勾选后入库到上方「入库到」所选库）</label>' +
         arr.map((a, i) => `<div class="ns-row" style="margin:2px 0"><label style="font-weight:400;display:flex;gap:6px;align-items:center"><input type="checkbox" data-pfpv="${i}" checked> <b>${esc(a.name)}</b> <span style="font-size:11px;opacity:.8">${a.intensity}·张力${a.tension}·${beatsN(a)}步${a.tags.length ? '·' + esc(a.tags.slice(0, 3).join('/')) : ''}</span></label></div>`).join('') +
-        `<div class="ne-buttons"><button class="menu_button" id="pf_commit" style="flex:0 0 200px">⬇ 入库所选</button></div>`;
+        '<div class="ne-buttons"><button class="menu_button" id="pf_commit" style="flex:0 0 200px">⬇ 入库所选</button></div>';
     el.querySelector('#pf_commit').addEventListener('click', () => {
         const sel = MROOT.querySelector('#pf_target');
         let tgtName = sel.value;
@@ -437,12 +441,7 @@ function renderVault() {
     const v = pf().vault;
     el.innerHTML = v.length ? v.slice().sort((a, b) => b.ts - a.ts).map(e => {
         const tag = e.kind === 'snap' ? '📦原版快照' : '⬆收进';
-        return `<div class="ns-row" style="margin:2px 0;border-bottom:1px dashed var(--SmartThemeBorderColor,#444)">
-            <label style="font-weight:400;display:flex;gap:6px;align-items:center;flex:1;min-width:0"><input type="checkbox" data-pfv="${escAttr(e.vid)}"> <b>${esc(e.atom.name || e.baseName)}</b> <span style="font-size:11px;opacity:.8">${tag}·${e.atom.intensity || '?'}·${beatsN(e.atom)}步｜来自 ${esc((e.src && e.src.project) || '?')}·${esc((e.src && e.src.set) || '?')}｜${new Date(e.ts).toLocaleString()}</span></label>
-            <button class="menu_button" data-vdeli="${escAttr(e.vid)}" style="flex:0 0 150px">⤓ 交付到本工程</button>
-            ${e.kind === 'snap' ? `<button class="menu_button" data-vres="${escAttr(e.vid)}" style="flex:0 0 150px">↩ 还原到来源位置</button>` : ''}
-            <button class="menu_button" data-vdel="${escAttr(e.vid)}" style="flex:0 0 50px">🗑</button>
-        </div>`;
+        return `<div class="ns-row" style="margin:2px 0;border-bottom:1px dashed var(--SmartThemeBorderColor,#444)"><label style="font-weight:400;display:flex;gap:6px;align-items:center;flex:1;min-width:0"><input type="checkbox" data-pfv="${escAttr(e.vid)}"> <b>${esc(e.atom.name || e.baseName)}</b> <span style="font-size:11px;opacity:.8">${tag}·${e.atom.intensity || '?'}·${beatsN(e.atom)}步｜来自 ${esc((e.src && e.src.project) || '?')}·${esc((e.src && e.src.set) || '?')}｜${new Date(e.ts).toLocaleString()}</span></label><button class="menu_button" data-vdeli="${escAttr(e.vid)}" style="flex:0 0 150px">⤓ 交付到本工程</button>${e.kind === 'snap' ? `<button class="menu_button" data-vres="${escAttr(e.vid)}" style="flex:0 0 150px">↩ 还原到来源位置</button>` : ''}<button class="menu_button" data-vdel="${escAttr(e.vid)}" style="flex:0 0 50px">🗑</button></div>`;
     }).join('') : '（总库为空——在②里「⬆ 收进总库」，或从其他工程导入总库JSON）';
     el.querySelectorAll('button[data-vdeli]').forEach(b => b.addEventListener('click', () => deliverVault(b.dataset.vdeli)));
     el.querySelectorAll('button[data-vres]').forEach(b => b.addEventListener('click', () => restoreVault(b.dataset.vres)));
