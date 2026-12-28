@@ -1,4 +1,13 @@
-/* W·路标织入 — 子程序·生成引擎 v3.5b
+/* W·路标织入 — 子程序·生成引擎 v3.8
+ * 【v3.8·三文件并行】任务从"绑定页面"改为"绑定文件":
+ *   ① 入口一次性快照: 槽号/槽对象/全部输入; 中后段不再触碰"当前槽"(防串文件)
+ *   ② 结束时数据永远落回发起文件; 页面框只在"当前槽===发起槽"时刷新,
+ *      否则只落数据 + 完成提醒(切回该文件时播报) + 胶囊🔄标记
+ *   ③ running 全局布尔 → lib 任务表(每槽一个任务, 不同文件并行互不阻塞);
+ *      按钮的禁用/恢复改由 ui 监听 wp:taskchanged 统一处理, gen 不再直接碰按钮
+ *   ④ 状态行消息带「文件名」前缀; llm label 带文件名(进度行自动可归属)
+ *   ⑤ writeBack/undoBack 加同槽任务守卫
+ *   ⑥ 不做中止(core llm 无外部取消): 45秒静默/300秒总超时保护仍在
  * 【v3.5b·接线指令】genWiring 提示词注入【用户接线指令·必须遵守】(读 w.planReq, 留空整块省略);
  *          与输出格式冲突时以格式为准, 指令落实到内容安排
  * 其余同 v3.5: D按方案出正文(PB槽)/验收联动 / E路标存档(ui侧) / F素材按配置组装(读assetOv覆盖) /
@@ -6,13 +15,15 @@
  */
 import { project, save, llm, isRefusalLike, download, bus } from './core.js';
 import { maskText, unmaskText, LEGEND } from './mask.js';
-import { 接, errMsg, WEAVE_MARK, WORDS_CAP, FULL_CAP, INPUT_WARN, ASSETS_CAP, HISTORY_MAX, splitForWeave, assetBlocks as buildAssets } from './waypoint_lib.js';
+import { 接, errMsg, WEAVE_MARK, WORDS_CAP, FULL_CAP, INPUT_WARN, ASSETS_CAP, HISTORY_MAX, splitForWeave, assetBlocks as buildAssets, 任务起, 任务停, 任务查, 任务数, wpAll } from './waypoint_lib.js';
 
 export function init(通) {
     const $ = s => 通.root().querySelector(s);
-    let running = false;
 
     function 读(sel, dft) { const el = $(sel); return el ? el.value : dft; }
+
+    /* 状态行助手: 只有"正看着发起文件"时才写状态行; 消息带「文件名」前缀 */
+    function 槽stat(idx, name, m) { if (wpAll().cur === idx) 通.stat(`「${name}」${m}`); }
 
     function weavePosIn(fragClean, fragRaw) {
         const mk = String(fragRaw || fragClean).indexOf(WEAVE_MARK);
@@ -114,13 +125,15 @@ export function init(通) {
         return `预算: 输入≈${input}字(上下文${ctxLen}+路标${nlLen}+规律${rbLen}+素材${assetLen})｜输出≈${words}字${warn.length ? '｜' + warn.join('；') : ''}`;
     }
 
-    /* =================【v3.5·D】接线方案生成(【v3.5b】注入用户接线指令) ================= */
+    /* =================【v3.8·并行】接线方案生成(每文件一个任务) ================= */
     async function genWiring() {
-        if (running) { 通.stat('⏳ 有任务运行中, 请等待'); return; }
+        /* 入口快照: 槽号/槽对象/全部输入 —— 之后只碰快照, 不再取"当前槽" */
+        const idx = wpAll().cur;
         const w = 通.wp();
+        if (任务查(idx)) { 通.stat(`⏳ 「${w.name}」已有任务在跑, 请等待完成或切到其他文件`); return; }
         const rawFrag = ($('#wp_frag').value || '').trim();
-        if (!rawFrag) { 通.stat('❌ 待改写片段为空——先截取片段'); return; }
-        if (!w.nodes.length) { 通.stat('❌ 至少点选 1 个路标'); return; }
+        if (!rawFrag) { 通.stat(`「${w.name}」❌ 待改写片段为空——先截取片段`); return; }
+        if (!w.nodes.length) { 通.stat(`「${w.name}」❌ 至少点选 1 个路标`); return; }
         const frag = rawFrag.split(WEAVE_MARK).join('');
         const p = weavePosIn(frag, rawFrag);
         const anch = Math.max(60, Number(读('#wp_anch', 300)) || 300);
@@ -130,51 +143,62 @@ export function init(通) {
         const rulesTx = 通.rulesBlockText();
         /* 【v3.5b】用户接线指令(留空不注入) */
         const planReq = String(w.planReq || '').trim();
-        const btn = $('#wp_plan');
-        if (btn) { btn.disabled = true; var oldTxt = btn.textContent; btn.textContent = '⏳ 方案生成中…'; }
-        running = true;
+        任务起(idx, 'plan');
+        let doneMsg = '';
         try {
-            通.stat('🧭 接线方案生成中…');
+            槽stat(idx, w.name, '🧭 接线方案生成中…');
             const prompt = `你是NSFW织入的接线策划。一组路标将被织入一段正文的织入点(程序负责拼接, 你只产出方案文本)。请设计"接线方案": 为每个路标写一行, 说明它由谁/因何引出、与相邻路标如何过渡。
 【格式】每行一条: [类型]路标词 —— 一句因果/过渡说明(≤30字); 最后一行以"收束:"开头, 说明结尾如何接回原文。
 ${forced ? '【顺序】严格按下方编号顺序排列, 不得调换\n' : '【顺序】可由你按因果重排, 但不得丢失任何路标\n'}${planReq ? `【用户接线指令·必须遵守】(若与本格式冲突, 以格式为准, 指令落实到内容安排中)\n${planReq}\n` : ''}${rulesTx ? `【织入纪律】\n${rulesTx}\n` : ''}【织入点上下文摘要】(理解衔接用, 不写进方案)
 ${ctx}
 【路标清单】
 ${list}`;
-            const raw = await llm(prompt, { label: '接线方案' });
-            if (isRefusalLike(raw)) { 通.stat('❌ 方案被拦截——稍后再试, 或在方案框手写'); return; }
+            const raw = await llm(prompt, { label: `「${w.name}」接线方案` });
+            if (isRefusalLike(raw)) { doneMsg = '❌ 方案被拦截——稍后再试, 或在方案框手写'; return; }
             const plan = (raw || '').trim();
-            if (!plan) { 通.stat('❌ 方案空返回——稍后再试或手写'); return; }
+            if (!plan) { doneMsg = '❌ 方案空返回——稍后再试或手写'; return; }
+            /* 数据永远落回发起文件 */
             w.plan = plan;
             (w.planHist ??= []).push({ ts: Date.now(), text: plan });
             if (w.planHist.length > HISTORY_MAX) w.planHist.shift();
             save();
-            const tx = $('#wp_plan_tx');
-            if (tx) tx.value = plan;
-            const box = $('#wp_planbox');
-            if (box) box.style.display = '';
-            通.全部刷新();
-            通.stat(`✅ 接线方案已生成(${plan.length}字${planReq ? '｜已遵循接线指令' : ''})——可多轮编辑微调, 满意后点「✅ 按此方案出正文」`);
+            if (wpAll().cur === idx) {
+                /* 正看着这个文件: 照常刷新页面 */
+                const tx = $('#wp_plan_tx');
+                if (tx) tx.value = plan;
+                const box = $('#wp_planbox');
+                if (box) box.style.display = '';
+                通.全部刷新();
+                doneMsg = `✅ 接线方案已生成(${plan.length}字${planReq ? '｜已遵循接线指令' : ''})——可多轮编辑微调, 满意后点「✅ 按此方案出正文」`;
+            } else {
+                /* 已切走: 只落数据+留信, 不碰页面 */
+                doneMsg = `✅ 接线方案已生成(${plan.length}字${planReq ? '｜已遵循接线指令' : ''})——切回「${w.name}」即可查看`;
+            }
+        } catch (e) {
+            doneMsg = '❌ 方案生成失败: ' + errMsg(e);
         } finally {
-            if (btn) { btn.disabled = false; btn.textContent = oldTxt; }
-            running = false;
+            const still = wpAll().cur === idx;
+            任务停(idx, still ? '' : `「${w.name}」${doneMsg}`);
+            if (still && doneMsg) 通.stat(`「${w.name}」${doneMsg}`);
         }
     }
 
-    /* ================= 生成(无方案 / 按方案) ================= */
+    /* ================= 生成(无方案 / 按方案)【v3.8·并行】 ================= */
     async function wpGenerate(withPlan) {
-        if (running) { 通.stat('⏳ 有任务运行中, 请等待'); return; }
+        /* 入口快照 */
+        const idx = wpAll().cur;
         const w = 通.wp();
+        if (任务查(idx)) { 通.stat(`⏳ 「${w.name}」已有任务在跑, 请等待完成或切到其他文件`); return; }
         const rawFrag = ($('#wp_frag').value || '').trim();
         const src = $('#wp_src').value;
-        if (!rawFrag) { 通.stat('❌ 待改写片段为空——截取/选中/直接粘贴'); return; }
-        if (!w.nodes.length) { 通.stat('❌ 至少点选 1 个路标'); return; }
-        if (!w.nodes.some(n => n.type === '事件')) { 通.stat('❌ 至少需要 1 个事件类路标(做什么)'); return; }
+        if (!rawFrag) { 通.stat(`「${w.name}」❌ 待改写片段为空——截取/选中/直接粘贴`); return; }
+        if (!w.nodes.length) { 通.stat(`「${w.name}」❌ 至少点选 1 个路标`); return; }
+        if (!w.nodes.some(n => n.type === '事件')) { 通.stat(`「${w.name}」❌ 至少需要 1 个事件类路标(做什么)`); return; }
         let planTxt = '';
         if (withPlan) {
             const txEl = $('#wp_plan_tx');
             planTxt = ((txEl && txEl.value) || String(w.plan || '')).trim();
-            if (!planTxt) { 通.stat('❌ 没有接线方案——先🧭生成或在方案框手写'); return; }
+            if (!planTxt) { 通.stat(`「${w.name}」❌ 没有接线方案——先🧭生成或在方案框手写`); return; }
             w.plan = planTxt; save();
         }
         const markCount = rawFrag.split(WEAVE_MARK).length - 1;
@@ -217,25 +241,22 @@ ${list}`;
             : (forced ? '· 路标必须按编号顺序依次出现(顺序之间的因果过渡由你原创)' : '· 路标出现顺序由你按因果关系自行安排');
         const modeLine = 通.MODE_LINE()[mode] || 通.MODE_LINE().during;
         const rulesTx = 通.rulesBlockText();
-        const PB_EMPTY = '';
-        const PB_SLOT = PB || PB_EMPTY;
+        const PB_SLOT = PB;
         const useAssets = w.useAssets !== false;
         const pickedBlocks = gatherAssets(nodes, w);
         const ASSETS0 = pickedBlocks.map(b => b.head + '\n' + b.text).join('\n\n');
         const bl = $('#wp_budget');
         if (bl) bl.textContent = budgetLine(words, CTX0.length, ASSETS0.length, list.length, rulesTx.length)
             + (clamped ? `｜⚠ 目标字数${wordsRaw}超上限, 已按${WORDS_CAP}执行` : '');
-        const btn = $('#wp_go');
-        btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = '⏳ 织入中…';
-        running = true;
-
+        /* 发起任务(emit → ui 禁用该文件的按钮/胶囊🔄); gen 不再直接碰按钮 */
+        任务起(idx, 'text');
         const mk = 通.maskCfg();
         const masked = genMode !== 'plain';
         const lv = genMode === 'masked-hard' ? 'hard' : 'soft';
-        let out = '', missingFinal = [], lastMap = null;
+        let out = '', missingFinal = [], lastMap = null, failMsg = '';
         try {
             for (let t2 = 0; t2 < 2; t2++) {
-                通.stat(`织入生成中(${label}${t2 ? '·补写重试' : ''})…`);
+                槽stat(idx, w.name, `织入生成中(${label}${t2 ? '·补写重试' : ''})…`);
                 let CTX = CTX0, NL = list, RB = rulesTx, PBx = PB_SLOT, ASSETS = ASSETS0, map = null;
                 if (masked) {
                     const r = maskParts([CTX, NL, RB, PBx, ASSETS], lv, mk.customWords || []);
@@ -260,34 +281,34 @@ ${CTX}
 【输出要求】
 约${words}字; 只输出新增内容本身(不含任何原文); NSFW细节保真(动作序列/身体反应/语言触发全展开); 不加解释、标题、分隔符。
 ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与行为一律沿用代号原样书写(如[P][V][SX]), 禁止替换成任何露骨词汇, 禁止翻译/改写/增删代号——程序本地自动还原。代号书写不得降低细节密度。\n\n` : ''}`;
-                通.stat(`📨 ${label}请求已发出, 等待首字节…`);
-                const raw = await llm(prompt, { label: '路标织入·' + label });
-                if (isRefusalLike(raw)) { 通.stat(`❌ ${label}被拦截——请切换掩码档位(${genMode === 'plain' ? '掩码soft' : '明文'})后再试`); break; }
+                槽stat(idx, w.name, `📨 ${label}请求已发出, 等待首字节…`);
+                const raw = await llm(prompt, { label: `「${w.name}」路标织入·${label}` });
+                if (isRefusalLike(raw)) { failMsg = `❌ ${label}被拦截——请切换掩码档位(${genMode === 'plain' ? '掩码soft' : '明文'})后再试`; 槽stat(idx, w.name, failMsg); break; }
                 let final = (raw || '').trim();
                 if (masked) final = unmaskV2(final, map);
-                if (!final) { 通.stat(`❌ ${label}空返回——请切换掩码档位后再试`); break; }
+                if (!final) { failMsg = `❌ ${label}空返回——请切换掩码档位后再试`; 槽stat(idx, w.name, failMsg); break; }
                 const missing = vset.filter(n => !通.nodeHit(n.text, final));
                 if (missing.length && t2 === 0) {
                     missingFinal = missing;
-                    通.stat(`⚠ ${missing.length}个路标未落实, 同档补写一次…`);
+                    槽stat(idx, w.name, `⚠ ${missing.length}个路标未落实, 同档补写一次…`);
                     continue;
                 }
                 out = final; missingFinal = missing;
                 break;
             }
         } catch (e) {
-            通.stat('❌ 织入失败: ' + errMsg(e));
-            btn.disabled = false; btn.textContent = oldTxt;
-            running = false;
-            return;
+            failMsg = `❌ ${label}调用失败: ` + errMsg(e);
+            槽stat(idx, w.name, failMsg);
         }
-        btn.disabled = false; btn.textContent = oldTxt;
-        running = false;
+        const still = wpAll().cur === idx;
         if (!out) {
             const alt = genMode === 'plain' ? '掩码hard' : (genMode === 'masked-soft' ? '掩码hard' : '明文');
-            通.stat(`❌ ${label}未能产出——可切换掩码档位(建议: ${alt})后再试`);
+            if (!failMsg) failMsg = `❌ ${label}未能产出——可切换掩码档位(建议: ${alt})后再试`;
+            任务停(idx, still ? '' : `「${w.name}」${failMsg}`);
+            if (still) 通.stat(`「${w.name}」${failMsg}`);
             return;
         }
+        /* 数据永远落回发起文件 */
         const newFrag = sw.pre + out + sw.post;
         w.history.push({
             ts: Date.now(), kind: 'gen', frag, result: newFrag, label,
@@ -296,7 +317,6 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
         if (w.history.length > HISTORY_MAX) w.history.shift();
         w.origFrag = frag;
         w.result = newFrag; save();
-        $('#wp_out').value = newFrag;
         let residueNote = '';
         if (masked && lastMap) {
             const residue = scanResidue(out, lastMap);
@@ -304,11 +324,22 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
         }
         const assetNote = !useAssets ? '｜素材增强:关' : (pickedBlocks.length ? `｜素材${pickedBlocks.length}块` : '｜素材:无(工程缺素材, 纯独立模式)');
         const planNote = usePlan ? `｜按方案执行${unverified > 0 ? `(方案外${unverified}路标未验收)` : ''}` : '';
-        通.stat(`✅ 织入完成（${label}，新增${out.length}字／拼接后${newFrag.length}字）${missingFinal.length ? '｜⚠ 未落实: ' + missingFinal.map(n => n.text).join('、') : '｜✅ 路标全部落实'}${planNote}${assetNote}${residueNote}${markWarn}——可编辑后写回源文本`);
+        if (still) {
+            /* 正看着这个文件: 页面框照常刷新 */
+            $('#wp_out').value = newFrag;
+            通.stat(`✅ 「${w.name}」织入完成（${label}，新增${out.length}字／拼接后${newFrag.length}字）${missingFinal.length ? '｜⚠ 未落实: ' + missingFinal.map(n => n.text).join('、') : '｜✅ 路标全部落实'}${planNote}${assetNote}${residueNote}${markWarn}——可编辑后写回源文本`);
+            任务停(idx);
+        } else {
+            /* 已切走: 只落数据 + 完成提醒, 不碰页面 */
+            任务停(idx, `✅ 「${w.name}」织入完成(新增${out.length}字${missingFinal.length ? `,缺${missingFinal.length}个路标` : ''})——切回即可查看/写回`);
+        }
     }
 
     function writeBack() {
+        const idx = wpAll().cur;
         const w = 通.wp();
+        /* 【v3.8】该文件任务在跑时禁写回(防与结果落库交错) */
+        if (任务查(idx)) { 通.stat(`⏳ 「${w.name}」任务运行中, 完成后再写回`); return; }
         const out = ($('#wp_out').value || '').trim();
         const orig = w.origFrag || ($('#wp_frag').value || '').trim();
         const ta = $('#wp_src');
@@ -331,7 +362,10 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
     }
 
     function undoBack() {
+        const idx = wpAll().cur;
         const w = 通.wp();
+        /* 【v3.8】该文件任务在跑时禁撤销 */
+        if (任务查(idx)) { 通.stat(`⏳ 「${w.name}」任务运行中, 完成后再撤销`); return; }
         const i = (w.history || []).map(h => h.kind).lastIndexOf('back');
         if (i < 0) { 通.stat('❌ 没有可撤销的写回'); return; }
         const h = w.history[i];
@@ -352,25 +386,19 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
     const R = () => 通.root();
     接(R(), '#wp_go', 'click', () => {
         wpGenerate(false).catch(e => {
-            const b = $('#wp_go');
-            if (b) b.disabled = false;
-            running = false;
+            console.error('[WP]织入', e);
             通.stat('❌ 织入失败: ' + errMsg(e));
         });
     });
     通.订阅('方案出正文请求', () => {
         wpGenerate(true).catch(e => {
-            const b = $('#wp_go');
-            if (b) b.disabled = false;
-            running = false;
+            console.error('[WP]按方案生成', e);
             通.stat('❌ 按方案生成失败: ' + errMsg(e));
         });
     });
     通.订阅('方案请求', () => {
         genWiring().catch(e => {
-            const b = $('#wp_plan');
-            if (b) { b.disabled = false; b.textContent = '🧭 生成接线方案'; }
-            running = false;
+            console.error('[WP]方案请求', e);
             通.stat('❌ 方案生成失败: ' + errMsg(e));
         });
     });
@@ -386,5 +414,6 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
         download(`${project().meta.name}_源文本_编辑版.txt`, $('#wp_src').value, 'text/plain');
     });
     通.订阅('撤销写回请求', () => { try { undoBack(); } catch (e) { 通.stat('❌ 撤销失败: ' + errMsg(e)); } });
-    bus.on('llm:progress', (d) => { if (running) 通.stat(d.text); });
+    /* 进度行: 本工程有路标任务在跑才显示; 文本自带「文件名」(来自 llm label), 多任务时可归属 */
+    bus.on('llm:progress', (d) => { if (任务数() > 0) 通.stat(d.text); });
 }
