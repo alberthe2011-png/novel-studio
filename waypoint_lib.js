@@ -66,7 +66,6 @@ export const ALL_IDS = [
     '[data-wpadd="契机"]', '[data-wpadd="转折"]', '[data-wpadd="口味"]', '[data-wpadd="事后"]', '[data-wpadd="定位"]',
     '#wp_mgr', 'input[name="wp_ord"]', '#wp_useassets',
     '#wp_btg', '#wp_wmgb', '#wp_wadd',
-    /* 【v3.5】D 接线方案 / E 全部存档 / F 素材面板 */
     '#wp_plan', '#wp_planopen', '#wp_plango', '#wp_plansave', '#wp_planhide',
     '#wp_starall',
     '#wp_assetbox_tg', '#wp_assetsave', '#wp_assetreset', '#wp_assetreload',
