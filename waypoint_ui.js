@@ -1,8 +1,7 @@
-/* W·路标织入 — 子程序·界面渲染 v3.6
- * 【v3.6·②重构】六类统一: 点标题展开/收起(默认全折叠) / chips分组(事件=原子+接触单元+自填, 其余=预置+自填)
- *          点击选中→③总栏目, 再点取消 / 顶部全局搜索(命中类自动展开) / 描述+➕=存入系统词池(跨工程)并自动选中
- *          renderAtomChips 并入 renderPools(单一实现)
- * 其余同 v3.5: ⭐存档 / 方案盒 / 素材面板 / B表 / 历史+撤销 / 素材状态
+/* W·路标织入 — 子程序·界面渲染 v3.6a
+ * 【v3.6a 修复】通.TYPES 是取值函数, renderPools 两处误写 通.TYPES.forEach(漏括号) →
+ *          chips 渲染抛错被静默吞掉+标题点击绑定永远不执行(chips空/标题死/其余正常的全部原因)
+ * 其余同 v3.6: 六类统一折叠 / 全局搜索自动展开 / ➕存入并自动选中 / ⭐存档 / 方案盒 / 素材面板
  */
 import { save, bus, downloadJSON, safeJSON, project, readSmart } from './core.js';
 import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks } from './waypoint_lib.js';
@@ -20,7 +19,8 @@ export function init(通) {
         const qEl = S('#wp_atom_q');
         const q = qEl ? qEl.value.trim().toLowerCase() : '';
         const CU = 通.CONTACT_UNITS();
-        通.TYPES.forEach(cat => {
+        /* 【v3.6a】通.TYPES 是函数, 必须调用: 通.TYPES() */
+        通.TYPES().forEach(cat => {
             const box = S('#wp_ch_' + cat);
             if (!box) return;
             /* 分组构建: 事件类多一个"原子"组(来自联合池); "组名:词"自加词按组名再分 */
@@ -40,8 +40,6 @@ export function init(通) {
                 if (isCustom && word.indexOf(':') > 0) {
                     g = word.slice(0, word.indexOf(':'));
                     t = word.slice(word.indexOf(':') + 1);
-                } else if (isCustom && cat === '事件') {
-                    g = '自填';
                 } else if (isCustom) {
                     g = '自填';
                 }
@@ -85,7 +83,7 @@ export function init(通) {
             }));
         });
         /* 标题点击 = 展开/收起(只绑一次) */
-        通.TYPES.forEach(cat => {
+        通.TYPES().forEach(cat => {
             const head = S('#wp_hd_' + cat);
             if (!head || head.dataset.bound) return;
             head.dataset.bound = '1';
@@ -110,7 +108,7 @@ export function init(通) {
         if (w.useAssets !== false) renderAssets();
     }
 
-    /* 【E】⭐ 单个存档: 已选路标 → 对应类自定义词池(跨工程) */
+    /* 【E】⭐ 单个存档 */
     function starNode(i) {
         const w = 通.wp();
         const n = w.nodes[i];
@@ -302,9 +300,8 @@ export function init(通) {
 
     /* ---- 绑定 ---- */
     const R = () => 通.root();
-    /* 【v3.6】全局搜索: 全类过滤+命中类自动展开 */
     接(R(), '#wp_atom_q', 'input', () => renderPools());
-    /* 【v3.6】➕ = 存入系统词池(跨工程) + 自动选中进③ (六类统一; 事件沿用旧id保对账) */
+    /* ➕ = 存入系统词池(跨工程) + 自动选中进③ (六类统一; 事件沿用旧id保对账) */
     ['事件', '契机', '转折', '口味', '事后', '定位'].forEach(cat => {
         const btnSel = cat === '事件' ? '#wp_addevb' : `[data-wpadd="${cat}"]`;
         const inpSel = cat === '事件' ? '#wp_addev' : '#wp_add_' + cat;
