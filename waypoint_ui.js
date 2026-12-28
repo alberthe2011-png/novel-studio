@@ -1,15 +1,16 @@
-/* W·路标织入 — 子程序·界面渲染 v3.4b
- * 【v3.4b·A】恢复 B表开关(#wp_btg)/自加词管理(#wp_wmgb/#wp_wadd)/自加词列表(#wp_wlist) 渲染与绑定
- * 【v3.4b·B】#wp_gen 三档 change 存档
- * 其余同 v3.4: 全类搜索/色标/素材状态/历史面板/文本五件套/📍织入点
+/* W·路标织入 — 子程序·界面渲染 v3.5
+ * 【v3.5·E】renderNodes 行内⭐存档 + #wp_starall 全部存档
+ * 【v3.5·D】方案盒: #wp_plan_tx 编辑 / 保存 / 按此出正文(发请求) / 方案历史(回看)
+ * 【v3.5·F】素材详情面板: 四类勾选/编辑/保存/清覆盖/重载 + 原子chips点选
  */
 import { save, bus, downloadJSON, safeJSON, project, readSmart } from './core.js';
-import { 接, esc, escAttr, enc, dec, WEAVE_MARK } from './waypoint_lib.js';
+import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks } from './waypoint_lib.js';
 
 export function init(通) {
     const S = s => 通.root().querySelector(s);
     let mgrMode = false;
     const fold = {};
+    let assetBoxBuilt = false;
 
     function renderAtomChips() {
         const box = S('#wp_atoms');
@@ -94,13 +95,30 @@ export function init(通) {
         if (w.useAssets !== false) renderAssets();
     }
 
+    /* 【v3.5·E】⭐ 单个存档: 已选路标 → 对应类自定义词池(跨工程) */
+    function starNode(i) {
+        const w = 通.wp();
+        const n = w.nodes[i];
+        if (!n) return;
+        const P = 通.pools();
+        if (P[n.type].includes(n.text)) { 通.stat(`「${n.text}」已在${n.type}词池中, 无需重复存档`); return; }
+        P[n.type].push(n.text);
+        save();
+        renderPools();
+        通.stat(`⭐ 已存档「${n.text}」到${n.type}词池——该分类标题下可见, 跨工程可用`);
+    }
+
     function renderNodes() {
         const w = 通.wp();
         const el = S('#wp_nodes');
         const forced = w.orderMode === 'forced';
         el.innerHTML = w.nodes.length
-            ? w.nodes.map((n, i) => `<div class="ns-row" style="margin:2px 0"><span style="flex:1;min-width:0">${forced ? (i + 1) + '. ' : '· '}[${n.type}] ${esc(n.text)}</span><button class="menu_button" data-wpn="up" data-i="${i}" style="flex:0 0 40px" ${forced ? '' : 'disabled style="opacity:.4"'}>↑</button><button class="menu_button" data-wpn="dn" data-i="${i}" style="flex:0 0 40px" ${forced ? '' : 'disabled style="opacity:.4"'}>↓</button><button class="menu_button" data-wpn="del" data-i="${i}" style="flex:0 0 40px">✕</button></div>`).join('')
+            ? w.nodes.map((n, i) => `<div class="ns-row" style="margin:2px 0"><span style="flex:1;min-width:0">${forced ? (i + 1) + '. ' : '· '}[${n.type}] ${esc(n.text)}</span><button class="menu_button" data-wstar="${i}" style="flex:0 0 44px" title="存档入对应类词池(跨工程)">⭐</button><button class="menu_button" data-wpn="up" data-i="${i}" style="flex:0 0 40px" ${forced ? '' : 'disabled style="opacity:.4"'}>↑</button><button class="menu_button" data-wpn="dn" data-i="${i}" style="flex:0 0 40px" ${forced ? '' : 'disabled style="opacity:.4"'}>↓</button><button class="menu_button" data-wpn="del" data-i="${i}" style="flex:0 0 40px">✕</button></div>`).join('')
             : '<span style="opacity:.7">(空——在上方点选路标; 至少1个事件类, 3~5个最自然)</span>';
+        el.querySelectorAll('[data-wstar]').forEach(b => b.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            starNode(Number(b.dataset.wstar));
+        }));
         el.querySelectorAll('button[data-wpn]').forEach(b => b.addEventListener('click', () => {
             const i = Number(b.dataset.i);
             if (b.dataset.wpn === 'del') w.nodes.splice(i, 1);
@@ -141,7 +159,7 @@ export function init(通) {
         box.querySelectorAll('[data-wprt]').forEach(ta => ta.addEventListener('change', () => { 通.rules()[ta.dataset.wprt].tx = ta.value; save(); }));
     }
 
-    /* 【v3.4b·A】B表开关 + 状态行 */
+    /* 【v3.4b·A】B表 */
     function renderB() {
         const btn = S('#wp_btg');
         if (btn) btn.textContent = 通.mask2 ? `🅱 B表掩码: ${通.mask2.bOn() ? '✅' : '⬜'}` : '🅱 B表掩码: 不可用';
@@ -150,8 +168,6 @@ export function init(通) {
             ? `B表叠加${通.mask2.bOn() ? '生效中' : '已关闭'}｜自加词 ${通.mask2.wayWords().length} 个｜预置19词`
             : 'mask2 未加载, 已回退A表';
     }
-
-    /* 【v3.4b·A】自加词列表 */
     function renderWList() {
         const el = S('#wp_wlist');
         if (!el) return;
@@ -166,28 +182,90 @@ export function init(通) {
         }));
     }
 
-    /* 【项1】素材状态行 */
+    /* 【项1/3.5·F】素材状态行(一行摘要) */
     function renderAssets() {
         const el = S('#wp_assets_line');
         if (!el) return;
         const w = 通.wp();
         if (w.useAssets === false) { el.textContent = '📎素材增强: 关(纯路标+上下文模式)'; return; }
-        let ir = {}; bus.emit('extract:ir', { set: v => { ir = v || {}; } });
-        let chars = []; bus.emit('characters:list', { set: v => { chars = v || []; } });
-        const hero = (chars[0] || {}).name || '';
-        let speech = ''; bus.emit('characters:speech', { name: hero, set: v => { speech = v || ''; } });
-        let state = ''; bus.emit('characters:stateText', { name: hero, set: v => { state = v || ''; } });
-        let pool = []; bus.emit('lexicon:pool', { set: v => { pool = v || []; } });
-        const hasStyle = !!(((ir.L1 || {}).samples) || []).length;
-        const hasSpeech = !!String(speech || '').trim() && String(speech).trim() !== '{}';
-        const hasState = !!String(state || '').trim();
-        const evNames = (w.nodes || []).filter(n => n.type === '事件').map(n => n.text);
-        const hits = evNames.filter(nm => pool.some(a => a.name === nm)).length;
-        const missing = [!hasStyle && '文风', !hasSpeech && '语感', !hasState && '状态'].filter(Boolean);
-        el.textContent = `📎素材增强: 开｜文风${hasStyle ? '✓' : '✗'} 语感${hasSpeech ? '✓' : '✗'} 状态${hasState ? '✓' : '✗'}｜事件原子命中${hits}/${evNames.length}${missing.length ? `｜缺${missing.join('/')}的块自动省略` : ''}`;
+        const A = assetBlocks(w.nodes || []);
+        const cfg = w.assetCfg || {};
+        const hasStyle = !!A.style.text, hasSpeech = !!A.speech.text, hasState = !!A.state.text;
+        const onN = ['style', 'speech', 'state', 'atoms'].filter(k => cfg[k] !== false).length;
+        el.textContent = `📎素材增强: 开｜启用${onN}/4类｜文风${hasStyle ? '✓' : '✗'} 语感${hasSpeech ? '✓' : '✗'} 状态${hasState ? '✓' : '✗'} 原子${A.atoms.names.length}个｜✏可查看/编辑`;
     }
 
-    /* 【项7】历史面板 */
+    /* 【v3.5·F】素材详情面板 */
+    function buildAssetRows() {
+        const box = S('#wp_assetrows');
+        if (!box) return;
+        const w = 通.wp();
+        const A = assetBlocks(w.nodes || []);
+        const cfg = w.assetCfg || {};
+        const ov = w.assetOv || {};
+        const sel = w.atomSel || {};
+        const defs = [
+            ['style', '文风锚', A.style.text],
+            ['speech', '语感库', A.speech.text],
+            ['state', '状态卡', A.state.text],
+            ['atoms', '事件原子细节', A.atoms.text]
+        ];
+        box.innerHTML = defs.map(([k, nm, auto]) => {
+            const on = cfg[k] !== false;
+            const ovt = String(ov[k] || '');
+            const shown = ovt || auto;
+            const statTxt = ovt ? '已改(不再自动跟随)' : (auto ? `自动 ${auto.length}字` : '(无内容)');
+            const atomsExtra = (k === 'atoms')
+                ? (A.atoms.names.length
+                    ? `<div style="margin:3px 0">${A.atoms.names.map(nm2 => `<span class="wp-chip${sel[nm2] !== false ? ' on' : ''}" data-asel="${escAttr(nm2)}">${esc(nm2)}</span>`).join('')}<span style="font-size:11px;opacity:.6;margin-left:4px">点选=带/不带该原子细节</span></div>`
+                    : '<div style="opacity:.6;font-size:11px;margin:3px 0">(无命中原子——事件路标需与联合池原子同名)</div>')
+                : '';
+            return `<div style="border:1px solid var(--SmartThemeBorderColor,#555);border-radius:6px;padding:4px 6px;margin:4px 0">
+                <label style="display:flex;gap:6px;align-items:center;font-weight:600"><input type="checkbox" data-acfg="${k}" ${on ? 'checked' : ''}> ${esc(nm)} <span data-astat="${k}" style="font-size:11px;opacity:.7;font-weight:400">${statTxt}</span></label>
+                ${atomsExtra}
+                <textarea data-aov="${k}" class="text_pole textarea_compact" rows="3" placeholder="留空=自动抓取; 改动后点💾保存即覆盖冻结">${esc(shown)}</textarea>
+            </div>`;
+        }).join('');
+        box.querySelectorAll('[data-acfg]').forEach(cb => cb.addEventListener('change', () => {
+            const w2 = 通.wp();
+            (w2.assetCfg ??= {})[cb.dataset.acfg] = cb.checked;
+            save();
+            const sp = box.querySelector(`[data-astat="${cb.dataset.acfg}"]`);
+            if (sp) sp.textContent = cb.checked ? sp.textContent.replace('已停用', '').trim() || '已启用' : '已停用';
+            renderAssets();
+        }));
+        box.querySelectorAll('[data-asel]').forEach(ch => ch.addEventListener('click', () => {
+            const w2 = 通.wp();
+            (w2.atomSel ??= {})[ch.dataset.asel] = (w2.atomSel[ch.dataset.asel] === false) ? true : false;
+            ch.classList.toggle('on', w2.atomSel[ch.dataset.asel] !== false);
+            save();
+        }));
+    }
+    function reloadAssetRows() { assetBoxBuilt = false; buildAssetRows(); assetBoxBuilt = true; }
+
+    /* 【v3.5·D】方案历史 */
+    function renderPlanHist() {
+        const el = S('#wp_planhist');
+        if (!el) return;
+        const w = 通.wp();
+        const arr = w.planHist || [];
+        el.innerHTML = arr.length
+            ? arr.slice().reverse().map((h, ri) => {
+                const i = arr.length - 1 - ri;
+                return `<div class="wp-hrow" data-phi="${i}">🧭 ${new Date(h.ts).toLocaleTimeString()}｜${esc(String(h.text || '').slice(0, 40))}…｜点击回看</div>`;
+            }).join('')
+            : '(暂无方案历史——🧭生成的每版方案自动入档)';
+        el.querySelectorAll('[data-phi]').forEach(row => row.addEventListener('click', () => {
+            const h = ((通.wp().planHist) || [])[Number(row.dataset.phi)];
+            if (!h) return;
+            const tx = S('#wp_plan_tx');
+            if (tx) tx.value = h.text;
+            通.wp().plan = h.text; save();
+            通.stat('👁 已回看历史方案(可继续编辑微调)');
+        }));
+    }
+
+    /* 【项7】生成/写回历史 */
     function renderHistory() {
         const el = S('#wp_hist');
         if (!el) return;
@@ -276,7 +354,7 @@ export function init(通) {
             通.stat('✅ 已导入规律配置');
         } catch (e) { 通.stat('❌ 导入失败: ' + e.message); }
     });
-    /* 文本五件套(P1) */
+    /* 文本五件套 */
     接(R(), '#wp_file', 'change', async (ev) => {
         const f = ev.target.files[0];
         if (!f) return;
@@ -345,12 +423,12 @@ export function init(通) {
         save();
         通.stat(`掩码档位: ${{ 'masked-soft': '掩码soft', 'masked-hard': '掩码hard', 'plain': '明文' }[ev.target.value] || ev.target.value}`);
     });
-    /* 【项1】素材增强开关 */
+    /* 【项1】素材增强总开关 */
     接(R(), '#wp_useassets', 'change', (ev) => {
         通.wp().useAssets = ev.target.checked;
         save(); renderAssets();
     });
-    /* 【v3.4b·A】B表开关 / 自加词管理 */
+    /* 【B】B表开关 / 自加词 */
     接(R(), '#wp_btg', 'click', () => {
         if (!通.mask2) { 通.stat('❌ mask2 未加载, B表不可用'); return; }
         通.mask2.bSet(!通.mask2.bOn());
@@ -376,7 +454,86 @@ export function init(通) {
             通.stat(`✅ 已添加「${e.w}」→ 代号 ${e.c}(织入掩码立即生效)`);
         } catch (e2) { 通.stat('❌ 添加失败: ' + e2.message); }
     });
-    /* 【项7】历史面板 + 撤销写回 */
+    /* 【v3.5·E】全部存档 */
+    接(R(), '#wp_starall', 'click', () => {
+        const w = 通.wp();
+        if (!w.nodes.length) { 通.stat('❌ 没有已选路标'); return; }
+        const P = 通.pools();
+        let n = 0;
+        w.nodes.forEach(nd => { if (!P[nd.type].includes(nd.text)) { P[nd.type].push(nd.text); n++; } });
+        save(); renderPools();
+        通.stat(`⭐ 已存档${n}个新词入词池(${w.nodes.length - n}个重复跳过)——各分类标题下可见`);
+    });
+    /* 【v3.5·D】接线方案 */
+    接(R(), '#wp_plan', 'click', () => 通.发布('方案请求', {}));
+    接(R(), '#wp_planopen', 'click', () => {
+        const box = S('#wp_planbox');
+        const open = box.style.display !== 'none';
+        box.style.display = open ? 'none' : '';
+        if (!open) {
+            const w = 通.wp();
+            const tx = S('#wp_plan_tx');
+            if (tx && document.activeElement !== tx) tx.value = w.plan || '';
+            renderPlanHist();
+        }
+    });
+    接(R(), '#wp_plansave', 'click', () => {
+        const tx = S('#wp_plan_tx');
+        const w = 通.wp();
+        w.plan = (tx && tx.value || '').trim();
+        save();
+        通.stat(`💾 方案已保存(${w.plan.length}字)——「✅按此方案出正文」将按此版本执行`);
+    });
+    接(R(), '#wp_plango', 'click', () => {
+        const tx = S('#wp_plan_tx');
+        const w = 通.wp();
+        w.plan = (tx && tx.value || '').trim();
+        if (!w.plan) { 通.stat('❌ 方案为空——先🧭生成或在方案框手写'); return; }
+        save();
+        通.发布('方案出正文请求', {});
+    });
+    接(R(), '#wp_planhide', 'click', () => {
+        const box = S('#wp_planbox');
+        if (box) box.style.display = 'none';
+    });
+    /* 【v3.5·F】素材详情面板 */
+    接(R(), '#wp_assetbox_tg', 'click', () => {
+        const box = S('#wp_assetbox');
+        const open = box.style.display !== 'none';
+        box.style.display = open ? 'none' : '';
+        if (!open && !assetBoxBuilt) { buildAssetRows(); assetBoxBuilt = true; }
+    });
+    接(R(), '#wp_assetsave', 'click', () => {
+        const w = 通.wp();
+        const box = R().querySelector('#wp_assetrows');
+        if (!box) return;
+        const A = assetBlocks(w.nodes || []);
+        const autoOf = { style: A.style.text, speech: A.speech.text, state: A.state.text, atoms: A.atoms.text };
+        (w.assetOv ??= {});
+        box.querySelectorAll('[data-aov]').forEach(ta => {
+            const k = ta.dataset.aov;
+            const v = ta.value.trim();
+            /* 与自动内容相同 → 不冻结; 不同 → 覆盖冻结 */
+            w.assetOv[k] = (v === String(autoOf[k] || '').trim() || !v) ? '' : ta.value;
+        });
+        save();
+        const st = S('#wp_assetstat');
+        if (st) st.textContent = '✅ 素材配置已保存(编辑框留空或与自动相同的类别恢复自动跟随)';
+        renderAssets();
+    });
+    接(R(), '#wp_assetreset', 'click', () => {
+        const w = 通.wp();
+        w.assetOv = { style: '', speech: '', state: '', atoms: '' };
+        save(); reloadAssetRows(); renderAssets();
+        const st = S('#wp_assetstat');
+        if (st) st.textContent = '🗑 已清除全部覆盖, 四类恢复自动抓取';
+    });
+    接(R(), '#wp_assetreload', 'click', () => {
+        reloadAssetRows();
+        const st = S('#wp_assetstat');
+        if (st) st.textContent = '🔄 已重载(编辑框=覆盖版或最新自动内容; 未保存的改动已丢弃)';
+    });
+    /* 【项7】历史 + 撤销 */
     接(R(), '#wp_histbtn', 'click', () => {
         const box = S('#wp_histbox');
         const open = box.style.display !== 'none';
@@ -384,7 +541,6 @@ export function init(通) {
         if (!open) renderHistory();
     });
     接(R(), '#wp_undo', 'click', () => 通.发布('撤销写回请求', {}));
-    /* 【体验】清错 */
     接(R(), '#wp_errclear', 'click', () => {
         const line = S('#wp_errline');
         if (line) line.textContent = '';
@@ -395,12 +551,12 @@ export function init(通) {
     bus.on('lexicon:updated', () => { renderAtomChips(); renderAssets(); });
     R().querySelectorAll('details.wp-sec').forEach(d => d.addEventListener('toggle', () => { if (d.open) renderAtomChips(); }));
 
-    /* 注册到主程序刷新器 */
     通.注册渲染('chips', () => { renderAtomChips(); renderPools(); });
     通.注册渲染('nodes', renderNodes);
     通.注册渲染('rules', () => { renderRules(); renderRuleLine(); });
     通.注册渲染('assets', renderAssets);
     通.注册渲染('history', renderHistory);
+    通.注册渲染('planhist', renderPlanHist);
     通.注册渲染('bmask', () => { renderB(); });
     通.全部刷新();
 }
