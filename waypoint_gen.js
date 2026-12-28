@@ -1,12 +1,11 @@
-/* W·路标织入 — 子程序·生成引擎 v3.5b
- * 【v3.5b·接线指令】genWiring 提示词注入【用户接线指令·必须遵守】(读 w.planReq, 留空整块省略);
- *          与输出格式冲突时以格式为准, 指令落实到内容安排
- * 其余同 v3.5: D按方案出正文(PB槽)/验收联动 / E路标存档(ui侧) / F素材按配置组装(读assetOv覆盖) /
- *          三档定档 / 还原v2+残留扫描 / ‸织入点 / scope三档 / 预算行 / 历史+撤销 / progress
+/* W·路标织入 — 子程序·生成引擎 v3.6
+ * 【v3.6·三工作区】RUN.busy 运行标志(开始/结束置位, 供ui切换守卫查询); 总开关走 wg(跨槽一致);
+ *          素材配置(assetCfg/assetOv/atomSel)为三槽共享引用, 本文件读写零改动
+ * 其余同 v3.5b: D按方案出正文/接线指令注入 / 还原v2+残留扫描 / 三档定档 / 历史+撤销 / progress
  */
 import { project, save, llm, isRefusalLike, download, bus } from './core.js';
 import { maskText, unmaskText, LEGEND } from './mask.js';
-import { 接, errMsg, WEAVE_MARK, WORDS_CAP, FULL_CAP, INPUT_WARN, ASSETS_CAP, HISTORY_MAX, splitForWeave, assetBlocks as buildAssets } from './waypoint_lib.js';
+import { 接, errMsg, WEAVE_MARK, WORDS_CAP, FULL_CAP, INPUT_WARN, ASSETS_CAP, HISTORY_MAX, splitForWeave, assetBlocks as buildAssets, RUN, wg } from './waypoint_lib.js';
 
 export function init(通) {
     const $ = s => 通.root().querySelector(s);
@@ -32,7 +31,6 @@ export function init(通) {
         return { segs: a.text.split('\u0000'), map: a.map };
     }
 
-    /* 还原器v2 */
     function unmaskV2(text, map) {
         let out = unmaskText(text || '', map);
         if (!map) return out;
@@ -78,9 +76,9 @@ export function init(通) {
         return [...found];
     }
 
-    /* 【F】素材组装: 读用户配置(开关/覆盖/原子勾选), 自动内容统一取自 lib buildAssets */
+    /* 【F】素材组装(useAssets 走 wg 全局; cfg/ov/sel 为槽上共享引用, 三槽天然同步) */
     function gatherAssets(nodes, w) {
-        if (w.useAssets === false) return [];
+        if (wg('useAssets') === false) return [];
         const A = buildAssets(nodes);
         const cfg = w.assetCfg || {}, ov = w.assetOv || {}, sel = w.atomSel || {};
         const pick = [];
@@ -114,7 +112,7 @@ export function init(通) {
         return `预算: 输入≈${input}字(上下文${ctxLen}+路标${nlLen}+规律${rbLen}+素材${assetLen})｜输出≈${words}字${warn.length ? '｜' + warn.join('；') : ''}`;
     }
 
-    /* =================【v3.5·D】接线方案生成(【v3.5b】注入用户接线指令) ================= */
+    /* =================【D】接线方案生成(含接线指令) ================= */
     async function genWiring() {
         if (running) { 通.stat('⏳ 有任务运行中, 请等待'); return; }
         const w = 通.wp();
@@ -128,11 +126,10 @@ export function init(通) {
         const forced = w.orderMode === 'forced';
         const list = w.nodes.map((n, i) => forced ? `${i + 1}. [${n.type}] ${n.text}` : `- [${n.type}] ${n.text}`).join('\n');
         const rulesTx = 通.rulesBlockText();
-        /* 【v3.5b】用户接线指令(留空不注入) */
         const planReq = String(w.planReq || '').trim();
         const btn = $('#wp_plan');
         if (btn) { btn.disabled = true; var oldTxt = btn.textContent; btn.textContent = '⏳ 方案生成中…'; }
-        running = true;
+        running = true; RUN.busy = true;   /* 【v3.6】供切换守卫 */
         try {
             通.stat('🧭 接线方案生成中…');
             const prompt = `你是NSFW织入的接线策划。一组路标将被织入一段正文的织入点(程序负责拼接, 你只产出方案文本)。请设计"接线方案": 为每个路标写一行, 说明它由谁/因何引出、与相邻路标如何过渡。
@@ -157,7 +154,7 @@ ${list}`;
             通.stat(`✅ 接线方案已生成(${plan.length}字${planReq ? '｜已遵循接线指令' : ''})——可多轮编辑微调, 满意后点「✅ 按此方案出正文」`);
         } finally {
             if (btn) { btn.disabled = false; btn.textContent = oldTxt; }
-            running = false;
+            running = false; RUN.busy = false;
         }
     }
 
@@ -217,9 +214,8 @@ ${list}`;
             : (forced ? '· 路标必须按编号顺序依次出现(顺序之间的因果过渡由你原创)' : '· 路标出现顺序由你按因果关系自行安排');
         const modeLine = 通.MODE_LINE()[mode] || 通.MODE_LINE().during;
         const rulesTx = 通.rulesBlockText();
-        const PB_EMPTY = '';
-        const PB_SLOT = PB || PB_EMPTY;
-        const useAssets = w.useAssets !== false;
+        const PB_SLOT = PB;
+        const useAssets = wg('useAssets') !== false;   /* 【v3.6】全局总开关 */
         const pickedBlocks = gatherAssets(nodes, w);
         const ASSETS0 = pickedBlocks.map(b => b.head + '\n' + b.text).join('\n\n');
         const bl = $('#wp_budget');
@@ -227,8 +223,7 @@ ${list}`;
             + (clamped ? `｜⚠ 目标字数${wordsRaw}超上限, 已按${WORDS_CAP}执行` : '');
         const btn = $('#wp_go');
         btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = '⏳ 织入中…';
-        running = true;
-
+        running = true; RUN.busy = true;   /* 【v3.6】供切换守卫 */
         const mk = 通.maskCfg();
         const masked = genMode !== 'plain';
         const lv = genMode === 'masked-hard' ? 'hard' : 'soft';
@@ -278,11 +273,11 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
         } catch (e) {
             通.stat('❌ 织入失败: ' + errMsg(e));
             btn.disabled = false; btn.textContent = oldTxt;
-            running = false;
+            running = false; RUN.busy = false;
             return;
         }
         btn.disabled = false; btn.textContent = oldTxt;
-        running = false;
+        running = false; RUN.busy = false;
         if (!out) {
             const alt = genMode === 'plain' ? '掩码hard' : (genMode === 'masked-soft' ? '掩码hard' : '明文');
             通.stat(`❌ ${label}未能产出——可切换掩码档位(建议: ${alt})后再试`);
@@ -354,7 +349,7 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
         wpGenerate(false).catch(e => {
             const b = $('#wp_go');
             if (b) b.disabled = false;
-            running = false;
+            running = false; RUN.busy = false;
             通.stat('❌ 织入失败: ' + errMsg(e));
         });
     });
@@ -362,7 +357,7 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
         wpGenerate(true).catch(e => {
             const b = $('#wp_go');
             if (b) b.disabled = false;
-            running = false;
+            running = false; RUN.busy = false;
             通.stat('❌ 按方案生成失败: ' + errMsg(e));
         });
     });
@@ -370,7 +365,7 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
         genWiring().catch(e => {
             const b = $('#wp_plan');
             if (b) { b.disabled = false; b.textContent = '🧭 生成接线方案'; }
-            running = false;
+            running = false; RUN.busy = false;
             通.stat('❌ 方案生成失败: ' + errMsg(e));
         });
     });
