@@ -1,17 +1,22 @@
-/* W·路标织入 — 子程序·界面渲染 v3.6c
- * 【v3.6c·接线指令】init时在🧭按钮下方动态插入"接线指令"框(骨架文件零改动):
- *          默认三行高/浏览器原生右下角拖拽可调/留空不生效; change存入 w.planReq(随工程持久)
- * 其余同 v3.6b: 六类统一折叠 / 全局搜索自动展开 / ➕存入并自动选中 / ⭐存档 /
- *          角色包+角色下拉+状态卡联动 / 方案盒 / B表 / 历史+撤销
+/* W·路标织入 — 子程序·界面渲染 v3.7
+ * 【v3.7·三文件工作台】(骨架文件零改动, 全部动态注入):
+ *   ① 顶部槽位条: ◀▶翻槽 / 槽名(点击改名) / 三文件胶囊(字数·路标数·结果状态, 点击直达)
+ *   ② 方案盒内新增「🔄切换文件」迷你槽位条 + 接线指令框迁入盒内 —— 都随「📋查看/隐藏方案」显隐
+ *   ③ 切槽时序: 锁检查(生成中禁切)→ flush(DOM→当前槽, 含方案/指令)→ 存cur → fill(新槽→DOM)
+ *      → 素材面板按槽重建 → 全部刷新 → 重画两处槽条
+ *   ④ #wp_src 输入防抖回存当前槽; ⤒写回/↩撤销后延迟同步 w.src(修复刷新丢稿)
+ * 其余同 v3.6c: 六类统一折叠 / 全局搜索自动展开 / ➕存入并自动选中 / ⭐存档 /
+ *   角色包+角色下拉+状态卡联动 / B表 / 历史+撤销
  */
 import { save, bus, downloadJSON, safeJSON, project, readSmart } from './core.js';
-import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks } from './waypoint_lib.js';
+import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks, wpAll } from './waypoint_lib.js';
 
 export function init(通) {
     const S = s => 通.root().querySelector(s);
     let mgrMode = false;
     const catOpen = {};
     let assetBoxBuilt = false;
+    let srcTimer = null;
 
     /* ================= 角色数据 ================= */
     function getChars() { let o = []; bus.emit('characters:list', { set: v => { o = v || []; } }); return o; }
@@ -48,6 +53,111 @@ export function init(通) {
         if (!role) return '';
         const s = role.状态卡 || {};
         return `${role.name || ''}｜关系阶段:${s.阶段 ?? 0}｜温度:${s.温度 ?? 0}｜衣着状态:${s.衣着状态 || '基准'}｜已用玩法:${(s.已用玩法 || []).join('、') || '无'}`;
+    }
+
+    /* ================= 槽位(v3.7·三文件工作台) ================= */
+    function slotDot(s, isCur) {
+        if (isCur) {
+            const go = S('#wp_go'), pb = S('#wp_plan');
+            if ((go && go.disabled) || (pb && pb.disabled)) return '🔄';
+        }
+        if (String(s.result || '').trim()) return '●';
+        if (String(s.src || '').trim() || (s.nodes || []).length) return '◐';
+        return '○';
+    }
+    function slotBrief(s) {
+        const has = String(s.result || '').trim();
+        if (!String(s.src || '').trim() && !(s.nodes || []).length && !has) return '空';
+        return `${(s.src || '').length}字·${(s.nodes || []).length}标${has ? '·有结果' : ''}`;
+    }
+    function chipsHtml(W) {
+        return W.slots.map((s, i) =>
+            `<span class="wp-chip${i === W.cur ? ' on' : ''}" data-wpgoto="${i}" style="white-space:nowrap">${slotDot(s, i === W.cur)} ${esc(s.name)} · ${esc(slotBrief(s))}</span>`
+        ).join('');
+    }
+    /* 两处槽条(顶部 + 方案盒迷你)共用这一个渲染出口, 永不失步 */
+    function renderSlotStrip() {
+        const W = wpAll();
+        const nameEl = S('#wp_slotname');
+        if (nameEl) nameEl.textContent = W.slots[W.cur].name;
+        const posEl = S('#wp_slotpos');
+        if (posEl) posEl.textContent = `(${W.cur + 1}/${W.slots.length})`;
+        const html = chipsHtml(W);
+        const top = S('#wp_slotchips');
+        if (top) top.innerHTML = html;
+        const mini = S('#wp_minichips');
+        if (mini) mini.innerHTML = html;
+    }
+    /* DOM → 当前槽(切槽前保存现场; 方案/指令必须在内, 否则串文件) */
+    function flushSlot() {
+        const w = 通.wp();
+        const set = (sel, fn) => { const el = S(sel); if (el) fn(el); };
+        set('#wp_src', el => { w.src = el.value; });
+        set('#wp_frag', el => { w.frag = el.value; });
+        set('#wp_kw', el => { w.kw = el.value.trim(); });
+        set('#wp_pre', el => { w.pre = Math.max(0, Number(el.value) || 600); });
+        set('#wp_post', el => { w.post = Math.max(0, Number(el.value) || 200); });
+        set('#wp_out', el => { w.result = el.value; });
+        set('#wp_plan_tx', el => { w.plan = el.value; });
+        set('#wp_planreq', el => { w.planReq = el.value; });
+        set('#wp_scope', el => { w.scope = el.value; });
+        set('#wp_gen', el => { if (['masked-soft', 'masked-hard', 'plain'].includes(el.value)) w.genMode = el.value; });
+        set('#wp_mode', el => { w.mode = el.value; });
+        set('#wp_words', el => { w.words = Math.max(200, Number(el.value) || 800); });
+        set('#wp_anch', el => { w.anch = Math.max(0, Number(el.value) || 300); });
+        set('#wp_useassets', el => { w.useAssets = el.checked; });
+        const ord = 通.root().querySelector('input[name="wp_ord"]:checked');
+        if (ord) w.orderMode = ord.value;
+        save();
+    }
+    /* 当前槽 → DOM(切槽后回填现场) */
+    function fillSlot() {
+        const w = 通.wp();
+        const set = (sel, val) => { const el = S(sel); if (el) el.value = val; };
+        set('#wp_src', w.src || '');
+        set('#wp_frag', w.frag || '');
+        set('#wp_kw', w.kw || '');
+        set('#wp_pre', String(w.pre || 600));
+        set('#wp_post', String(w.post || 200));
+        set('#wp_out', w.result || '');
+        set('#wp_plan_tx', w.plan || '');
+        set('#wp_planreq', w.planReq || '');
+        set('#wp_scope', w.scope || 'ctx');
+        set('#wp_gen', w.genMode || 'masked-soft');
+        set('#wp_mode', w.mode || 'during');
+        set('#wp_words', String(w.words || 800));
+        set('#wp_anch', String(w.anch || 300));
+        const uc = S('#wp_useassets'); if (uc) uc.checked = w.useAssets !== false;
+        const ordEl = S(`#wp_ord_${w.orderMode === 'forced' ? 'forced' : 'free'}`);
+        if (ordEl) ordEl.checked = true;
+        通.updateSrcLen();
+    }
+    /* 唯一切槽入口: 顶部条与迷你条都走这里 */
+    function switchSlot(i) {
+        const W = wpAll();
+        const go = S('#wp_go'), pb = S('#wp_plan');
+        if ((go && go.disabled) || (pb && pb.disabled)) { 通.stat('⏳ 生成中, 请等待当前文件完成后再切换'); return; }
+        if (!Number.isInteger(i) || i < 0 || i >= W.slots.length || i === W.cur) return;
+        flushSlot();
+        W.cur = i;
+        save();
+        assetBoxBuilt = false;   /* 素材面板按槽重建, 防止把旧文件的面板内容写进新文件 */
+        const ab = S('#wp_assetbox');
+        if (ab && ab.style.display !== 'none') buildAssetRows();
+        fillSlot();
+        const bl = S('#wp_budget');
+        if (bl) bl.textContent = '';
+        通.全部刷新();
+        通.stat(`🔄 已切换到「${通.wp().name}」——生成/写回/撤销均只作用于本文件`);
+    }
+    function renameSlot() {
+        const W = wpAll();
+        const s = W.slots[W.cur];
+        const n = prompt('文件名:', s.name);
+        if (n === null) return;
+        s.name = n.trim() || s.name;
+        save();
+        renderSlotStrip();
     }
 
     /* ================= ② 六类统一渲染 ================= */
@@ -364,18 +474,49 @@ export function init(通) {
     /* ---- 绑定 ---- */
     const R = () => 通.root();
 
-    /* 【v3.6c·接线指令】动态插入🧭按钮下方(骨架文件零改动):
-     * 默认三行高(rows=3), 浏览器原生右下角拖拽可调; change存入 w.planReq(随工程持久) */
-    (function insertPlanReq() {
-        const planBtn = S('#wp_plan');
-        if (!planBtn || S('#wp_planreq')) return;
-        const wrap = document.createElement('div');
-        wrap.innerHTML = `
-            <label>接线指令(可选·生成方案时随路标交给AI: 重点/注意事项/如何调整)</label>
-            <textarea id="wp_planreq" class="text_pole textarea_compact" rows="3" placeholder="例: 深夜浴室场景, 重点写羞耻感; 中途安排一次差点被发现的转折; 结尾收快一点; 避免道具与第三人登场"></textarea>`;
-        const btnRow = planBtn.closest('.ne-buttons');
-        if (btnRow) btnRow.insertAdjacentElement('afterend', wrap);
-        else planBtn.insertAdjacentElement('afterend', wrap);
+    /* 【v3.7·注入1】顶部槽位条(插在错误条之后, 版本行之下; 骨架文件零改动) */
+    (function insertSlotStrip() {
+        if (S('#wp_slotstrip')) return;
+        const el = document.createElement('div');
+        el.id = 'wp_slotstrip';
+        el.innerHTML = `
+            <div class="ns-row" style="align-items:center;margin:4px 0 0 0">
+                <button id="wp_slot_prev" class="menu_button" style="flex:0 0 auto;padding:4px 16px">◀</button>
+                <button id="wp_slot_next" class="menu_button" style="flex:0 0 auto;padding:4px 16px">▶</button>
+                <span id="wp_slotname" style="font-weight:700;cursor:pointer;white-space:nowrap" title="点击重命名当前文件">文件1</span>
+                <span id="wp_slotpos" style="font-size:11px;opacity:.7;white-space:nowrap">(1/3)</span>
+                <span style="flex:1"></span>
+            </div>
+            <div class="ns-row" id="wp_slotchips" style="margin:2px 0 4px 0"></div>`;
+        const anchor = S('#wp_errbar');
+        if (anchor) anchor.insertAdjacentElement('afterend', el);
+        else 通.root().insertAdjacentElement('afterbegin', el);
+    })();
+
+    /* 【v3.7·注入2】方案盒内: 迷你槽位条(首行) + 接线指令框(说明行之后、方案文本框之前)
+     * 都在 #wp_planbox 内部 → 自动随「📋查看/隐藏方案」显隐, 零显隐代码 */
+    (function insertPlanBoxAddons() {
+        const box = S('#wp_planbox');
+        if (!box) return;
+        if (!S('#wp_ministrip')) {
+            const mini = document.createElement('div');
+            mini.id = 'wp_ministrip';
+            mini.innerHTML = `
+                <div class="ns-row" style="align-items:center;margin:0 0 6px 0;border-bottom:1px dashed var(--SmartThemeBorderColor,#555);padding-bottom:6px">
+                    <span style="font-size:12px;opacity:.8;white-space:nowrap">🔄 切换文件:</span>
+                    <span id="wp_minichips" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"></span>
+                </div>`;
+            box.insertAdjacentElement('afterbegin', mini);
+        }
+        if (!S('#wp_planreq')) {
+            const wrap = document.createElement('div');
+            wrap.innerHTML = `
+                <label>接线指令(可选·生成方案时随路标交给AI: 重点/注意事项/如何调整)</label>
+                <textarea id="wp_planreq" class="text_pole textarea_compact" rows="3" placeholder="例: 深夜浴室场景, 重点写羞耻感; 中途安排一次差点被发现的转折; 结尾收快一点; 避免道具与第三人登场"></textarea>`;
+            const info = box.querySelector('.ne-status');
+            if (info) info.insertAdjacentElement('afterend', wrap);
+            else box.insertAdjacentElement('afterbegin', wrap);
+        }
     })();
     const reqTa = S('#wp_planreq');
     if (reqTa) {
@@ -386,6 +527,36 @@ export function init(通) {
             通.stat('📝 接线指令已保存——下次🧭生成方案时随路标交给AI');
         });
     }
+
+    /* 【v3.7】槽位切换绑定(顶部条 + 方案盒迷你条, 同一 switchSlot) */
+    接(R(), '#wp_slot_prev', 'click', () => switchSlot(wpAll().cur - 1));
+    接(R(), '#wp_slot_next', 'click', () => switchSlot(wpAll().cur + 1));
+    接(R(), '#wp_slotname', 'click', () => { try { renameSlot(); } catch (e) { 通.stat('❌ 重命名失败: ' + ((e && e.message) || e)); } });
+    const gotoClick = (ev) => {
+        const t = ev.target.closest('[data-wpgoto]');
+        if (t) switchSlot(Number(t.dataset.wpgoto));
+    };
+    接(R(), '#wp_slotchips', 'click', gotoClick);
+    接(R(), '#wp_minichips', 'click', gotoClick);
+    /* 【v3.7】⤒写回/↩撤销只改DOM不改w.src(gen保持零改动) —— 延迟一拍把源文本同步回当前槽 + 刷新槽条 */
+    const syncSrcAfter = () => setTimeout(() => {
+        try {
+            const w = 通.wp();
+            const el = S('#wp_src');
+            if (el) { w.src = el.value; save(); }
+            renderSlotStrip();
+        } catch (e) { console.error('[WP]src同步', e); }
+    }, 0);
+    接(R(), '#wp_back', 'click', syncSrcAfter);
+    接(R(), '#wp_undo', 'click', syncSrcAfter);
+    /* 【v3.7】#wp_src 手动编辑防抖回存当前槽(修复刷新丢稿) */
+    const srcEl = S('#wp_src');
+    if (srcEl) srcEl.addEventListener('input', () => {
+        if (srcTimer) clearTimeout(srcTimer);
+        srcTimer = setTimeout(() => {
+            try { 通.wp().src = srcEl.value; save(); } catch (e) {}
+        }, 500);
+    });
 
     接(R(), '#wp_atom_q', 'input', () => renderPools());
     ['事件', '契机', '转折', '口味', '事后', '定位'].forEach(cat => {
@@ -404,7 +575,7 @@ export function init(通) {
             catOpen[cat] = true;
             renderPools(); renderNodes();
             if (w.useAssets !== false) renderAssets();
-            通.stat(`➕ 「${v}」已存入${cat}词池并选中——③总栏目可见, 跨工程可用`);
+            通.stat(`➕ 「${v}」已存入${cat}词池(全局总库)并选中——当前文件已选, 其他文件/工程均可用`);
         });
     });
     接(R(), '#wp_mgr', 'click', () => {
@@ -460,7 +631,8 @@ export function init(通) {
             w.src = t; save();
             S('#wp_src').value = t;
             通.updateSrcLen();
-            通.stat(`✅ 已载入${t.length}字`);
+            renderSlotStrip();
+            通.stat(`✅ 已载入${t.length}字到「${w.name}」`);
         } catch (e) { 通.stat('❌ 读文件失败: ' + ((e && e.message) || e)); }
     });
     接(R(), '#wp_pastebtn', 'click', () => {
@@ -474,7 +646,8 @@ export function init(通) {
         w.src = t; save();
         S('#wp_src').value = t;
         通.updateSrcLen();
-        通.stat(`✅ 已从S1借入${t.length}字`);
+        renderSlotStrip();
+        通.stat(`✅ 已从S1借入${t.length}字到「${w.name}」`);
     });
     接(R(), '#wp_grab', 'click', () => {
         const w = 通.wp();
@@ -569,6 +742,8 @@ export function init(通) {
             const w = 通.wp();
             const tx = S('#wp_plan_tx');
             if (tx && document.activeElement !== tx) tx.value = w.plan || '';
+            const pr = S('#wp_planreq');
+            if (pr && document.activeElement !== pr) pr.value = w.planReq || '';
             renderPlanHist();
         }
     });
@@ -659,5 +834,7 @@ export function init(通) {
     通.注册渲染('history', renderHistory);
     通.注册渲染('planhist', renderPlanHist);
     通.注册渲染('bmask', () => { renderB(); });
+    通.注册渲染('槽位条', renderSlotStrip);                                     /* 【v3.7】两处槽条一起重画 */
+    通.注册渲染('回填', () => { try { fillSlot(); } catch (e) { console.error('[WP]回填', e); } }); /* 【v3.7】切槽/清空后按当前槽回填 */
     通.全部刷新();
 }
