@@ -189,7 +189,7 @@ export function mount(root) {
             注册渲染: (名, fn) => { 渲染表[名] = fn; },
             全部刷新: () => { Object.entries(渲染表).forEach(([名, fn]) => { try { fn(MROOT); } catch (e) { console.error('[WP]渲染·' + 名, e); } }); }
         };
-        注册渲染('源字数', () => L.updateSrcLen(MROOT));
+        通.注册渲染('源字数', () => L.updateSrcLen(MROOT));
 
         /* ① 文本区接线（每条独立守卫） */
         接('#wp_file', 'change', async ev => {
@@ -288,6 +288,6 @@ export function mount(root) {
         通.全部刷新();
         通.stat('✅ W·路标织入 全部就绪');
     }).catch(e => {
-        报错('❌ 共享库 waypoint_lib.js 加载失败: ' + errMsg(e) + ' —— 请确认该文件已上传到本扩展文件夹, 然后刷新');
+        报错('❌ 初始化中断: ' + errMsg(e) + ' —— 请把本行文字发给开发者');
     });
 }
