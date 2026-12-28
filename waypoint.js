@@ -66,6 +66,7 @@ function wp() {
     return w;
 }
 
+/* ================= 工具（全文件仅声明一次） ================= */
 const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const escAttr = x => String(x ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const enc = (cat, text) => encodeURIComponent(cat + '\u0001' + text);
@@ -76,7 +77,6 @@ let wpRunning = false;
 
 function stat(m) { const el = MROOT && MROOT.querySelector('#wp_stat'); if (el) el.textContent = m; }
 
-/* 手机降级复制: 剪贴板API失败 → execCommand 兜底 */
 async function copyText(text) {
     try { await navigator.clipboard.writeText(text); return true; }
     catch (e) {
@@ -374,7 +374,7 @@ function takeSelection() {
     stat(`✅ 已取所选(${w.frag.length}字)`);
 }
 
-/* ================= 生成辅助 ================= */
+/* ================= 生成辅助（唯一声明处） ================= */
 function maskCfg() { const p = project(); p.mask ??= { level: 'soft', customWords: [] }; return p.mask; }
 function poolAtoms() { let o = []; bus.emit('lexicon:pool', { set: v => { o = v || []; } }); return o; }
 function grams(text) {
@@ -568,6 +568,7 @@ export function mount(root) {
     const ordEl = root.querySelector(`#wp_ord_${w.orderMode === 'forced' ? 'forced' : 'free'}`);
     if (ordEl) ordEl.checked = true;
     root.querySelector('#wp_wantprev').checked = !!w.wantPrev;
+    renderAll();
 
     /* ① 文本 */
     root.querySelector('#wp_file').addEventListener('change', async (ev) => {
@@ -656,7 +657,7 @@ export function mount(root) {
     }));
     root.querySelector('#wp_wantprev').addEventListener('change', (ev) => {
         wp().wantPrev = ev.target.checked;
-        if (!ev.target.checked) { wp().preview = ''; renderPrev(); }   /* 取消勾选即弃用接线图 */
+        if (!ev.target.checked) { wp().preview = ''; renderPrev(); }
         save();
     });
 
