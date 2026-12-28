@@ -1,15 +1,17 @@
-/* W·路标织入 — 子程序·界面渲染 v3.7
- * 【v3.7·三文件工作台】(骨架文件零改动, 全部动态注入):
- *   ① 顶部槽位条: ◀▶翻槽 / 槽名(点击改名) / 三文件胶囊(字数·路标数·结果状态, 点击直达)
- *   ② 方案盒内新增「🔄切换文件」迷你槽位条 + 接线指令框迁入盒内 —— 都随「📋查看/隐藏方案」显隐
- *   ③ 切槽时序: 锁检查(生成中禁切)→ flush(DOM→当前槽, 含方案/指令)→ 存cur → fill(新槽→DOM)
- *      → 素材面板按槽重建 → 全部刷新 → 重画两处槽条
- *   ④ #wp_src 输入防抖回存当前槽; ⤒写回/↩撤销后延迟同步 w.src(修复刷新丢稿)
+/* W·路标织入 — 子程序·界面渲染 v3.8
+ * 【v3.8·三文件并行】
+ *   ① 切换不再锁死: 生成绑定文件、结果落库, 页面只是"当前文件的显示器"——任何时刻可切
+ *   ② syncTaskButtons(): 按钮只反映"当前文件"的忙闲(gen不再直接碰按钮, 由 wp:taskchanged 事件驱动)
+ *   ③ 胶囊状态: 🔄该文件任务在跑 / ✉后台完成待查看(切回时播报一次) / ●有结果 / ◐已载入 / ○空
+ *   ④ 版本自检行动态改写(骨架文件零改动)
+ * 【v3.7】顶部槽位条(◀▶/改名/三文件胶囊) + 方案盒内迷你槽位条 + 接线指令框迁入盒内(随📋显隐)
+ *   切槽时序: flush(DOM→当前槽)→存cur→fill(新槽→DOM)→素材面板按槽重建→全部刷新→同步按钮→播报完成信
+ *   #wp_src 输入防抖回存; ⤒写回/↩撤销后延迟同步 w.src(修复刷新丢稿)
  * 其余同 v3.6c: 六类统一折叠 / 全局搜索自动展开 / ➕存入并自动选中 / ⭐存档 /
  *   角色包+角色下拉+状态卡联动 / B表 / 历史+撤销
  */
 import { save, bus, downloadJSON, safeJSON, project, readSmart } from './core.js';
-import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks, wpAll } from './waypoint_lib.js';
+import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks, wpAll, 任务查, 完成提醒 } from './waypoint_lib.js';
 
 export function init(通) {
     const S = s => 通.root().querySelector(s);
@@ -17,6 +19,12 @@ export function init(通) {
     const catOpen = {};
     let assetBoxBuilt = false;
     let srcTimer = null;
+
+    /* 【v3.8】版本自检行动态改写(骨架文件零改动): 找到骨架第一行自检文本更新为当前版本 */
+    try {
+        const verEl = 通.root().querySelector('.ne-status');
+        if (verEl && /W·路标织入 v/.test(verEl.textContent || '')) verEl.textContent = 'W·路标织入 v3.8(三文件并行) —— 看到本行 = 运行的是本版程序';
+    } catch (e) {}
 
     /* ================= 角色数据 ================= */
     function getChars() { let o = []; bus.emit('characters:list', { set: v => { o = v || []; } }); return o; }
@@ -55,12 +63,11 @@ export function init(通) {
         return `${role.name || ''}｜关系阶段:${s.阶段 ?? 0}｜温度:${s.温度 ?? 0}｜衣着状态:${s.衣着状态 || '基准'}｜已用玩法:${(s.已用玩法 || []).join('、') || '无'}`;
     }
 
-    /* ================= 槽位(v3.7·三文件工作台) ================= */
-    function slotDot(s, isCur) {
-        if (isCur) {
-            const go = S('#wp_go'), pb = S('#wp_plan');
-            if ((go && go.disabled) || (pb && pb.disabled)) return '🔄';
-        }
+    /* ================= 槽位(v3.8·并行) ================= */
+    /* 🔄任务在跑 / ✉后台完成待查看 / ●有结果 / ◐已载入 / ○空 */
+    function slotDot(i, s) {
+        if (任务查(i)) return '🔄';
+        if (完成提醒[i]) return '✉';
         if (String(s.result || '').trim()) return '●';
         if (String(s.src || '').trim() || (s.nodes || []).length) return '◐';
         return '○';
@@ -72,7 +79,7 @@ export function init(通) {
     }
     function chipsHtml(W) {
         return W.slots.map((s, i) =>
-            `<span class="wp-chip${i === W.cur ? ' on' : ''}" data-wpgoto="${i}" style="white-space:nowrap">${slotDot(s, i === W.cur)} ${esc(s.name)} · ${esc(slotBrief(s))}</span>`
+            `<span class="wp-chip${i === W.cur ? ' on' : ''}" data-wpgoto="${i}" style="white-space:nowrap">${slotDot(i, s)} ${esc(s.name)} · ${esc(slotBrief(s))}</span>`
         ).join('');
     }
     /* 两处槽条(顶部 + 方案盒迷你)共用这一个渲染出口, 永不失步 */
@@ -87,6 +94,22 @@ export function init(通) {
         if (top) top.innerHTML = html;
         const mini = S('#wp_minichips');
         if (mini) mini.innerHTML = html;
+    }
+    /* 【v3.8】按钮只反映"当前文件"的忙闲: 由任务事件驱动, gen 不再直接碰按钮 */
+    function syncTaskButtons() {
+        const kind = 任务查(wpAll().cur);
+        [['#wp_go', 'text', '⏳ 织入中…'], ['#wp_plan', 'plan', '⏳ 方案生成中…']].forEach(([sel, k2, busyTxt]) => {
+            const b = S(sel);
+            if (!b) return;
+            if (kind === k2) {
+                if (!b.dataset.txt) b.dataset.txt = b.textContent;
+                b.disabled = true;
+                b.textContent = busyTxt;
+            } else {
+                if (b.dataset.txt) { b.textContent = b.dataset.txt; delete b.dataset.txt; }
+                b.disabled = false;
+            }
+        });
     }
     /* DOM → 当前槽(切槽前保存现场; 方案/指令必须在内, 否则串文件) */
     function flushSlot() {
@@ -132,11 +155,9 @@ export function init(通) {
         if (ordEl) ordEl.checked = true;
         通.updateSrcLen();
     }
-    /* 唯一切槽入口: 顶部条与迷你条都走这里 */
+    /* 唯一切槽入口: 顶部条与迷你条都走这里 —— 【v3.8】并行版不再锁切 */
     function switchSlot(i) {
         const W = wpAll();
-        const go = S('#wp_go'), pb = S('#wp_plan');
-        if ((go && go.disabled) || (pb && pb.disabled)) { 通.stat('⏳ 生成中, 请等待当前文件完成后再切换'); return; }
         if (!Number.isInteger(i) || i < 0 || i >= W.slots.length || i === W.cur) return;
         flushSlot();
         W.cur = i;
@@ -148,7 +169,10 @@ export function init(通) {
         const bl = S('#wp_budget');
         if (bl) bl.textContent = '';
         通.全部刷新();
-        通.stat(`🔄 已切换到「${通.wp().name}」——生成/写回/撤销均只作用于本文件`);
+        syncTaskButtons();
+        /* 【v3.8】播报该文件的完成信(如有)——切回来才知道后台跑完了 */
+        const tip = 完成提醒[i];
+        if (tip) { delete 完成提醒[i]; 通.stat(tip); }
     }
     function renameSlot() {
         const W = wpAll();
@@ -528,7 +552,7 @@ export function init(通) {
         });
     }
 
-    /* 【v3.7】槽位切换绑定(顶部条 + 方案盒迷你条, 同一 switchSlot) */
+    /* 【v3.7】槽位切换绑定(顶部条 + 方案盒迷你条, 同一 switchSlot; v3.8起不再锁切) */
     接(R(), '#wp_slot_prev', 'click', () => switchSlot(wpAll().cur - 1));
     接(R(), '#wp_slot_next', 'click', () => switchSlot(wpAll().cur + 1));
     接(R(), '#wp_slotname', 'click', () => { try { renameSlot(); } catch (e) { 通.stat('❌ 重命名失败: ' + ((e && e.message) || e)); } });
@@ -538,7 +562,7 @@ export function init(通) {
     };
     接(R(), '#wp_slotchips', 'click', gotoClick);
     接(R(), '#wp_minichips', 'click', gotoClick);
-    /* 【v3.7】⤒写回/↩撤销只改DOM不改w.src(gen保持零改动) —— 延迟一拍把源文本同步回当前槽 + 刷新槽条 */
+    /* 【v3.7】⤒写回/↩撤销只改DOM不改w.src —— 延迟一拍把源文本同步回当前槽 + 刷新槽条 */
     const syncSrcAfter = () => setTimeout(() => {
         try {
             const w = 通.wp();
@@ -823,6 +847,8 @@ export function init(通) {
         if (bar) bar.style.display = 'none';
     });
 
+    /* 【v3.8】任务事件驱动: 任务起/停 → 重画两处槽条(🔄/✉) + 同步当前文件的按钮忙闲 */
+    bus.on('wp:taskchanged', () => { try { renderSlotStrip(); syncTaskButtons(); } catch (e) { console.error('[WP]taskchanged', e); } });
     bus.on('lexicon:updated', () => { renderPools(); renderAssets(); });
     R().querySelectorAll('details.wp-sec').forEach(d => d.addEventListener('toggle', () => { if (d.open) renderPools(); }));
 
@@ -837,4 +863,5 @@ export function init(通) {
     通.注册渲染('槽位条', renderSlotStrip);                                     /* 【v3.7】两处槽条一起重画 */
     通.注册渲染('回填', () => { try { fillSlot(); } catch (e) { console.error('[WP]回填', e); } }); /* 【v3.7】切槽/清空后按当前槽回填 */
     通.全部刷新();
+    syncTaskButtons();
 }
