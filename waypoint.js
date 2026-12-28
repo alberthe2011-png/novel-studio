@@ -1,6 +1,7 @@
-/* W·路标织入 — 主程序(装载器 + 界面骨架)v3.4b
- * 【v3.4b】A: 恢复 B表开关/自加词管理界面(此前被误摘) ; B: 生成模式改三档定档;
- *          其余同 v3.4: 错误行固定+清空 / mask2容错 / 对账自检 / 📍织入点 / 📎素材 / 预算行 / 历史+撤销
+/* W·路标织入 — 主程序(装载器 + 界面骨架)v3.5
+ * 【v3.5】D: ③′接线方案区(🧭生成/查看/编辑/✅按此出正文/方案历史)
+ *          E: ③区顶 ⭐全部存档(行内⭐在ui)
+ *          F: 参数区 ✏素材详情(四类勾选/编辑/保存)
  */
 import { ext, project, save } from './core.js';
 
@@ -11,12 +12,12 @@ let MROOT = null;
 
 export function html() {
     return `
-    <div class="ne-status" style="opacity:.7">W·路标织入 v3.4b —— 看到本行 = 运行的是本版主程序</div>
+    <div class="ne-status" style="opacity:.7">W·路标织入 v3.5 —— 看到本行 = 运行的是本版主程序</div>
     <div class="ns-row" id="wp_errbar" style="display:none;align-items:flex-start">
         <span id="wp_errline" class="ne-status" style="color:#e77;flex:1;margin:0"></span>
         <button id="wp_errclear" class="menu_button" style="flex:0 0 70px">🧹 清错</button>
     </div>
-    <div class="ne-status">做什么: 完形填空式织入——定位一段文本(独立读文件/粘贴/S1借入, 不碰主程序) → 点选3~5个路标(六类, 可用📍在片段里精确指定织入点) → 选定掩码档位 → 生成。LLM只生成新增正文, 程序本地拼接原文(逐字保证); 掩码由你在下方定档(soft/hard/明文, 被拦不自动重发, 省 token); 生成后自动还原代号并扫描残留; 可选📎素材增强; 结果可⤒写回源文本连续加工, 支持↩撤销写回与🕘生成历史。</div>
+    <div class="ne-status">做什么: 完形填空式织入——定位文本 → 点选路标 → (推荐)🧭AI出接线方案→你多轮微调→✅按方案出正文, 或直接📝生成。LLM只生成新增正文, 程序本地拼接原文(逐字保证); 掩码三档定档被拦不自动重发; 代号自动还原+残留扫描; 📎素材增强可查看/勾选/编辑/保存; 结果可⤒写回, 支持↩撤销与🕘历史。</div>
 
     <div class="ns-row" id="wp_errbar2" style="display:none"></div>
 
@@ -86,12 +87,32 @@ export function html() {
     </div>
 
     <div class="wp-sec">
-        <b>③ 已选路标</b>
+        <b>③ 已选路标(行内⭐=存档入对应类词池, 跨工程; 分类标题下立即可见)</b>
+        <div class="ne-buttons" style="margin:4px 0"><button id="wp_starall" class="menu_button" style="flex:0 0 220px">⭐ 全部存档入词池(重复跳过)</button></div>
         <div id="wp_nodes" class="ne-status"></div>
         <div id="wp_hint" class="ne-status" style="color:#e2a35f"></div>
         <div class="ns-row">
             <label style="font-weight:400;display:flex;gap:4px;align-items:center"><input type="radio" name="wp_ord" id="wp_ord_forced" value="forced">按我的顺序</label>
             <label style="font-weight:400;display:flex;gap:4px;align-items:center"><input type="radio" name="wp_ord" id="wp_ord_free" value="free" checked>AI自由排列</label>
+        </div>
+    </div>
+
+    <div class="wp-sec">
+        <b>③′ 接线方案(AI设计路径 → 你多轮微调 → 确认后出正文; 不用方案可直接跳④生成)</b>
+        <div class="ne-buttons">
+            <button id="wp_plan" class="menu_button">🧭 生成接线方案</button>
+            <button id="wp_planopen" class="menu_button" style="flex:0 0 150px">📋 查看/隐藏方案</button>
+        </div>
+        <div id="wp_planbox" style="display:none;border-top:1px solid var(--SmartThemeBorderColor,#555);padding-top:4px">
+            <div class="ne-status" style="margin:0 0 4px 0">方案可直接编辑——「✅按此方案出正文」按编辑后的版本执行; 删去的行, 对应路标本轮不验收; 新写的自由行作为软约束传入。</div>
+            <textarea id="wp_plan_tx" class="text_pole textarea_compact" rows="8" placeholder="🧭生成 或 手写, 每行: [类型]路标词 —— 因果/过渡说明; 末行: 收束: ..."></textarea>
+            <div class="ne-buttons">
+                <button id="wp_plango" class="menu_button">✅ 按此方案出正文</button>
+                <button id="wp_plansave" class="menu_button" style="flex:0 0 130px">💾 保存修改</button>
+                <button id="wp_planhide" class="menu_button" style="flex:0 0 90px">✕ 收起</button>
+            </div>
+            <label>方案历史(点击回看, 上限10条)</label>
+            <div id="wp_planhist" class="ne-status" style="max-height:140px"></div>
         </div>
     </div>
 
@@ -110,6 +131,17 @@ export function html() {
             <span style="flex:0 0 auto"><label style="font-weight:400;display:flex;gap:4px;align-items:center">📎素材增强<input id="wp_useassets" type="checkbox" checked></label></span>
         </div>
         <div id="wp_assets_line" class="ne-status" style="margin:2px 0 0 0"></div>
+        <div class="ne-buttons"><button id="wp_assetbox_tg" class="menu_button" style="flex:0 0 240px">✏ 素材详情(查看/勾选/编辑/保存)</button></div>
+        <div id="wp_assetbox" style="display:none;border-top:1px solid var(--SmartThemeBorderColor,#555);padding-top:4px">
+            <div class="ne-status" style="margin:0 0 4px 0">每类: 勾选=启用; 编辑框留空=自动抓取并跟随上游更新; 改动后💾保存=覆盖冻结(不再自动跟随); 原子chips点选=该原子细节 带/不带。</div>
+            <div id="wp_assetrows"></div>
+            <div class="ne-buttons">
+                <button id="wp_assetsave" class="menu_button" style="flex:0 0 190px">💾 保存素材配置</button>
+                <button id="wp_assetreset" class="menu_button" style="flex:0 0 220px">🗑 清除覆盖(全部恢复自动)</button>
+                <button id="wp_assetreload" class="menu_button" style="flex:0 0 130px">🔄 重载</button>
+            </div>
+            <div id="wp_assetstat" class="ne-status"></div>
+        </div>
     </details>
 
     <div class="wp-sec">
@@ -130,7 +162,7 @@ export function html() {
             <div id="wp_wlist" class="ne-status" style="max-height:160px"></div>
         </div>
         <div class="ne-buttons" style="margin-top:8px">
-            <button id="wp_go" class="menu_button">📝 织入生成</button>
+            <button id="wp_go" class="menu_button">📝 织入生成(无方案·直接)</button>
             <button id="wp_clear" class="menu_button" style="flex:0 0 90px;font-size:11px;border-color:#a33;color:#e77">🧹清空</button>
             <button id="wp_chn" class="menu_button" style="flex:0 0 130px">🔀 通道</button>
         </div>
@@ -215,7 +247,7 @@ export function mount(root) {
         b.textContent = '🧹 清空'; b.style.background = '';
         delete project().artifacts.waypoint;
         save();
-        ['#wp_src', '#wp_frag', '#wp_out'].forEach(s2 => S(s2).value = '');
+        ['#wp_src', '#wp_frag', '#wp_out', '#wp_plan_tx'].forEach(s2 => { const el = S(s2); if (el) el.value = ''; });
         S('#wp_kw').value = '';
         S('#wp_pre').value = 600;
         S('#wp_post').value = 200;
@@ -246,12 +278,13 @@ export function mount(root) {
             S('#wp_post').value = w.post || 200;
             S('#wp_out').value = w.result || '';
             S('#wp_scope').value = w.scope || 'ctx';
-            /* 【v3.4b·B】掩码档位回填(旧值 masked → masked-soft 由 lib 兼容) */
             S('#wp_gen').value = w.genMode || 'masked-soft';
             const ordEl = S(`#wp_ord_${w.orderMode === 'forced' ? 'forced' : 'free'}`);
             if (ordEl) ordEl.checked = true;
             const uc = S('#wp_useassets');
             if (uc) uc.checked = w.useAssets !== false;
+            const pt = S('#wp_plan_tx');
+            if (pt) pt.value = w.plan || '';
         } catch (e) { 报错('回填失败: ' + L.errMsg(e)); }
         L.接(MROOT, '#wp_clear', 'click', doClear);
         L.接(MROOT, '#wp_chn', 'click', chnToggle);
