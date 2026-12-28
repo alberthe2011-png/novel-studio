@@ -1,4 +1,7 @@
-/* W·路标织入 — 主程序(装载器 + 界面骨架)v3.6
+/* W·路标织入 — 主程序(装载器 + 界面骨架)v3.7
+ * 【v3.7·三文件工作台】本文件仅3处小改: ①头注与版本行 ②doClear改为只清当前文件(L.wpAll/L.mkSlot)
+ *   三槽/切换条/指令框迁移全部在 waypoint_lib.js(数据层) 与 waypoint_ui.js(界面) 实现;
+ *   waypoint_gen.js(生成引擎)零改动 —— 经 通.wp() 自动跟随当前文件
  * 【v3.6】②选路标区统一重构: 六类同款形态(默认折叠·点标题展开·chips分组点击选/取消·描述+➕存入并自动选中)
  *          顶部全局搜索(命中类自动展开); 事件三源(原子/接触单元/自填)合并一组内显示
  * 其余同 v3.5: D接线方案 / E存档 / F素材面板 / B表 / 三档定档 / 还原v2 / 历史+撤销
@@ -12,7 +15,7 @@ let MROOT = null;
 
 export function html() {
     return `
-    <div class="ne-status" style="opacity:.7">W·路标织入 v3.6 —— 看到本行 = 运行的是本版主程序</div>
+    <div class="ne-status" style="opacity:.7">W·路标织入 v3.7(三文件工作台) —— 看到本行 = 运行的是本版主程序</div>
     <div class="ns-row" id="wp_errbar" style="display:none;align-items:flex-start">
         <span id="wp_errline" class="ne-status" style="color:#e77;flex:1;margin:0"></span>
         <button id="wp_errclear" class="menu_button" style="flex:0 0 70px">🧹 清错</button>
@@ -251,16 +254,18 @@ export function mount(root) {
         }
         clearTimeout(clearTimer); clearArmed = false;
         b.textContent = '🧹 清空'; b.style.background = '';
-        delete project().artifacts.waypoint;
+        /* 【v3.7】三文件工作台: 清空=只重置当前文件, 其余两个文件原样保留 */
+        const box = L.wpAll();
+        box.slots[box.cur] = L.mkSlot(box.cur);
         save();
-        ['#wp_src', '#wp_frag', '#wp_out', '#wp_plan_tx'].forEach(s2 => { const el = S(s2); if (el) el.value = ''; });
+        ['#wp_src', '#wp_frag', '#wp_out', '#wp_plan_tx', '#wp_planreq'].forEach(s2 => { const el = S(s2); if (el) el.value = ''; });
         S('#wp_kw').value = '';
         S('#wp_pre').value = 600;
         S('#wp_post').value = 200;
         const uc = S('#wp_useassets'); if (uc) uc.checked = true;
         const gg = S('#wp_gen'); if (gg) gg.value = 'masked-soft';
         通.全部刷新();
-        通.stat('🧹 已清空, 可以开始新一轮');
+        通.stat('🧹 已清空当前文件, 可以开始新一轮');
     }
     function chnLabel() {
         const b = S('#wp_chn');
