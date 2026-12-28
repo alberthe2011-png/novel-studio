@@ -1,4 +1,11 @@
-/* W·路标织入 — 共享库 v3.5(数据层 + 纯工具 + 素材组装 + 接线对账) 所有共享名字只声明一次 */
+/* W·路标织入 — 共享库 v3.7(数据层 + 纯工具 + 素材组装 + 接线对账) 所有共享名字只声明一次
+ * 【v3.7·三文件工作台】数据层改三槽:
+ *   p.artifacts.waypoint = { cur, slots:[文件1, 文件2, 文件3] }
+ *   每槽独立: 源文本/片段定位/已选路标/排序/接线方案+历史+指令/结果/生成历史/素材配置/生成参数
+ *   全局总库不变: 词池(ext.waypools)/规律(ext.wayrules)/B表(ext.wayMaskB/wayWords) —— 跨槽跨工程共用
+ *   旧版平铺单份数据首次读取自动整体迁入「文件1」, 一字不丢
+ *   wp() 永远返回"当前槽" —— 生成引擎(waypoint_gen.js)零改动自动跟随当前文件
+ */
 import { ext, project, save, bus } from './core.js';
 
 export const TYPES = ['事件', '契机', '转折', '口味', '事后', '定位'];
@@ -70,38 +77,75 @@ export const ALL_IDS = [
     '#wp_starall',
     '#wp_assetbox_tg', '#wp_assetsave', '#wp_assetreset', '#wp_assetreload',
     '#wp_go', '#wp_clear', '#wp_chn', '#wp_back', '#wp_undo', '#wp_histbtn',
-    '#wp_copy', '#wp_dlout', '#wp_dlsrc', '#wp_errclear'
+    '#wp_copy', '#wp_dlout', '#wp_dlsrc', '#wp_errclear',
+    /* 【v3.7】三文件工作台 */
+    '#wp_slot_prev', '#wp_slot_next', '#wp_slotname', '#wp_slotchips', '#wp_minichips'
 ];
 export function 对账(list) { return (list || ALL_IDS).filter(s => !HANDLED.has(s)); }
 export function errMsg(e) { return String((e && e.message) || e); }
 
-export function wp() {
-    const p = project();
-    const w = p.artifacts.waypoint ??= {
+/* ================= 槽位数据层(v3.7·三文件工作台) =================
+ * 每槽独立: 源文本/片段定位/已选路标/排序/接线方案+历史+指令/结果/生成历史/素材配置/生成参数
+ * 全局总库(不动): 词池 pools() / 规律 rules() / B表 mask2 —— 跨槽跨工程共用
+ * 旧版平铺单份数据 → 自动整体迁入「文件1」 */
+export function mkSlot(i = 0) {
+    return {
+        name: '文件' + (i + 1),
+        /* ① 文本与片段定位 */
         src: '', kw: '', pre: 600, post: 200, hits: [], curHit: -1,
         frag: '', fs: -1, fe: -1, origFrag: '',
+        /* ②③ 路标选择与排序 */
         nodes: [], orderMode: 'free',
+        /* ③′ 接线方案 */
+        plan: '', planHist: [], planReq: '',
+        /* 参数与结果 */
         scope: 'ctx', result: '',
-        genMode: 'masked-soft',
+        genMode: 'masked-soft', mode: 'during',
+        words: 800, anch: 300,
         useAssets: true,
-        history: [],
-        /* 【v3.5·D】接线方案 */
-        plan: '', planHist: [],
-        /* 【v3.5·F】素材配置: 各类开关 / 覆盖文本(空=自动) / 原子细节按名开关 */
+        /* 素材配置(F) */
         assetCfg: { style: true, speech: true, state: true, atoms: true },
         assetOv: { style: '', speech: '', state: '', atoms: '' },
-        atomSel: {}
+        atomSel: {}, assetChar: '',
+        /* 生成/写回历史 */
+        history: []
     };
-    w.nodes ??= []; w.hits ??= [];
-    w.history ??= [];
-    w.planHist ??= [];
-    w.plan ??= '';
-    w.useAssets ??= true;
-    w.assetCfg ??= { style: true, speech: true, state: true, atoms: true };
-    w.assetOv ??= { style: '', speech: '', state: '', atoms: '' };
-    w.atomSel ??= {};
-    if (w.genMode !== 'masked-soft' && w.genMode !== 'masked-hard' && w.genMode !== 'plain') w.genMode = 'masked-soft';
-    return w;
+}
+
+/* 容器: { cur, slots[3] } —— 含旧数据迁移与逐槽字段兜底 */
+export function wpAll() {
+    const p = project();
+    let W = p.artifacts.waypoint;
+    /* 旧版平铺单份数据 → 整体迁入槽1(文件1), 一字不丢 */
+    if (!W || !W.slots) {
+        const old = (W && typeof W === 'object') ? W : {};
+        const s0 = mkSlot(0);
+        Object.keys(s0).forEach(k => { if (old[k] !== undefined && old[k] !== null) s0[k] = old[k]; });
+        if (typeof old.name === 'string' && old.name.trim()) s0.name = old.name;
+        p.artifacts.waypoint = { cur: 0, slots: [s0, mkSlot(1), mkSlot(2)] };
+        W = p.artifacts.waypoint;
+    }
+    if (!Array.isArray(W.slots) || !W.slots.length) W.slots = [mkSlot(0), mkSlot(1), mkSlot(2)];
+    while (W.slots.length < 3) W.slots.push(mkSlot(W.slots.length));
+    if (W.slots.length > 3) W.slots = W.slots.slice(0, 3);
+    W.cur = Math.max(0, Math.min(W.slots.length - 1, Number(W.cur) || 0));
+    W.slots.forEach((s, i) => {
+        const base = mkSlot(i);
+        Object.keys(base).forEach(k => { if (s[k] === undefined) s[k] = base[k]; });
+        s.nodes ??= []; s.hits ??= []; s.history ??= []; s.planHist ??= [];
+        s.assetCfg ??= { style: true, speech: true, state: true, atoms: true };
+        s.assetOv ??= { style: '', speech: '', state: '', atoms: '' };
+        s.atomSel ??= {};
+        if (!['masked-soft', 'masked-hard', 'plain'].includes(s.genMode)) s.genMode = 'masked-soft';
+        if (typeof s.name !== 'string' || !s.name.trim()) s.name = base.name;
+    });
+    return W;
+}
+
+/* 唯一数据出口: 永远返回"当前槽" —— gen/ui 全部经此自动跟随当前文件 */
+export function wp() {
+    const W = wpAll();
+    return W.slots[W.cur];
 }
 
 /* ================= v3.5·F 素材自动组装(唯一实现, gen/ui 共用) =================
