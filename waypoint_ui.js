@@ -1,12 +1,17 @@
-/* W·路标织入 — 子程序·界面渲染 v3.8
+/* W·路标织入 — 子程序·界面渲染 v3.8.1
+ * 【v3.8.1·参数即存】修复"生成字数经常自己跳回800"的旧病:
+ *   病根: 字数/锚字/织入方式/输入范围(及前后取/关键词/片段/结果/方案框)没有监听,
+ *         输入只存在于框里, 数据里一直是默认值;
+ *         任何回填(🧭方案生成成功后的界面刷新/清空/切槽)都会用数据旧值(800)盖掉刚输的值
+ *   修法: 全部输入框"改动即写入当前文件数据"(与掩码档位同款机制)——
+ *         回填永远=你刚输的值; 刷新页面也不丢; 片段/结果框走500ms防抖(同源文本框)
  * 【v3.8·三文件并行】
  *   ① 切换不再锁死: 生成绑定文件、结果落库, 页面只是"当前文件的显示器"——任何时刻可切
  *   ② syncTaskButtons(): 按钮只反映"当前文件"的忙闲(gen不再直接碰按钮, 由 wp:taskchanged 事件驱动)
- *   ③ 胶囊状态: 🔄该文件任务在跑 / ✉后台完成待查看(切回时播报一次) / ●有结果 / ◐已载入 / ○空
+ *   ③ 胶囊状态: 🔄任务在跑 / ✉后台完成待查看(切回时播报一次) / ●有结果 / ◐已载入 / ○空
  *   ④ 版本自检行动态改写(骨架文件零改动)
- * 【v3.7】顶部槽位条(◀▶/改名/三文件胶囊) + 方案盒内迷你槽位条 + 接线指令框迁入盒内(随📋显隐)
+ * 【v3.7】顶部槽位条 + 方案盒内迷你槽位条 + 接线指令框迁入盒内(随📋显隐)
  *   切槽时序: flush(DOM→当前槽)→存cur→fill(新槽→DOM)→素材面板按槽重建→全部刷新→同步按钮→播报完成信
- *   #wp_src 输入防抖回存; ⤒写回/↩撤销后延迟同步 w.src(修复刷新丢稿)
  * 其余同 v3.6c: 六类统一折叠 / 全局搜索自动展开 / ➕存入并自动选中 / ⭐存档 /
  *   角色包+角色下拉+状态卡联动 / B表 / 历史+撤销
  */
@@ -19,11 +24,13 @@ export function init(通) {
     const catOpen = {};
     let assetBoxBuilt = false;
     let srcTimer = null;
+    let fragTimer = null;
+    let outTimer = null;
 
     /* 【v3.8】版本自检行动态改写(骨架文件零改动): 找到骨架第一行自检文本更新为当前版本 */
     try {
         const verEl = 通.root().querySelector('.ne-status');
-        if (verEl && /W·路标织入 v/.test(verEl.textContent || '')) verEl.textContent = 'W·路标织入 v3.8(三文件并行) —— 看到本行 = 运行的是本版程序';
+        if (verEl && /W·路标织入 v/.test(verEl.textContent || '')) verEl.textContent = 'W·路标织入 v3.8.1(三文件并行·参数即存) —— 看到本行 = 运行的是本版程序';
     } catch (e) {}
 
     /* ================= 角色数据 ================= */
@@ -573,7 +580,7 @@ export function init(通) {
     }, 0);
     接(R(), '#wp_back', 'click', syncSrcAfter);
     接(R(), '#wp_undo', 'click', syncSrcAfter);
-    /* 【v3.7】#wp_src 手动编辑防抖回存当前槽(修复刷新丢稿) */
+    /* 【v3.7】#wp_src 手动编辑防抖回存当前槽 */
     const srcEl = S('#wp_src');
     if (srcEl) srcEl.addEventListener('input', () => {
         if (srcTimer) clearTimeout(srcTimer);
@@ -581,6 +588,31 @@ export function init(通) {
             try { 通.wp().src = srcEl.value; save(); } catch (e) {}
         }, 500);
     });
+
+    /* 【v3.8.1】参数框"改动即存"——修复字数等在界面回填时跳回默认值的旧病
+     * 改动立刻写入当前文件数据(与掩码档位同款机制), 回填永远=你刚输的值, 刷新页面也不丢 */
+    const 存槽 = (fn) => () => { try { fn(通.wp()); save(); } catch (e) { console.error('[WP]参数即存', e); } };
+    接(R(), '#wp_words', 'change', 存槽(w => { const el = S('#wp_words'); if (el) w.words = Math.max(200, Number(el.value) || 800); }));
+    接(R(), '#wp_anch', 'change', 存槽(w => { const el = S('#wp_anch'); if (el) w.anch = Math.max(0, Number(el.value) || 300); }));
+    接(R(), '#wp_mode', 'change', 存槽(w => { const el = S('#wp_mode'); if (el) w.mode = el.value; }));
+    接(R(), '#wp_scope', 'change', 存槽(w => { const el = S('#wp_scope'); if (el) w.scope = el.value; }));
+    接(R(), '#wp_pre', 'change', 存槽(w => { const el = S('#wp_pre'); if (el) w.pre = Math.max(0, Number(el.value) || 600); }));
+    接(R(), '#wp_post', 'change', 存槽(w => { const el = S('#wp_post'); if (el) w.post = Math.max(0, Number(el.value) || 200); }));
+    接(R(), '#wp_kw', 'change', 存槽(w => { const el = S('#wp_kw'); if (el) w.kw = el.value.trim(); }));
+    /* 片段/结果框: 手改内容防抖回存(同源文本框做法; 程序写框不触发input, 互不干扰) */
+    const fragEl = S('#wp_frag');
+    if (fragEl) fragEl.addEventListener('input', () => {
+        if (fragTimer) clearTimeout(fragTimer);
+        fragTimer = setTimeout(() => { try { 通.wp().frag = fragEl.value; save(); } catch (e) {} }, 500);
+    });
+    const outEl = S('#wp_out');
+    if (outEl) outEl.addEventListener('input', () => {
+        if (outTimer) clearTimeout(outTimer);
+        outTimer = setTimeout(() => { try { 通.wp().result = outEl.value; save(); } catch (e) {} }, 500);
+    });
+    /* 方案框: 手改内容失焦即存(plansave/plango 之外的兜底, 防回填盖掉手改) */
+    const planTxEl = S('#wp_plan_tx');
+    if (planTxEl) planTxEl.addEventListener('change', () => { try { 通.wp().plan = planTxEl.value; save(); } catch (e) {} });
 
     接(R(), '#wp_atom_q', 'input', () => renderPools());
     ['事件', '契机', '转折', '口味', '事后', '定位'].forEach(cat => {
