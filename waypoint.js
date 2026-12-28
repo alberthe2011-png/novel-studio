@@ -72,6 +72,7 @@ const enc = (cat, text) => encodeURIComponent(cat + '\u0001' + text);
 const dec = k => { const [cat = '', text = ''] = String(decodeURIComponent(k)).split('\u0001'); return { cat, text }; };
 let MROOT = null;
 let mgrMode = false;
+let wpRunning = false;
 
 function stat(m) { const el = MROOT && MROOT.querySelector('#wp_stat'); if (el) el.textContent = m; }
 
@@ -94,6 +95,19 @@ async function copyText(text) {
 
 function maskCfg() { const p = project(); p.mask ??= { level: 'soft', customWords: [] }; return p.mask; }
 function poolAtoms() { let o = []; bus.emit('lexicon:pool', { set: v => { o = v || []; } }); return o; }
+function grams(text) {
+    const t = String(text).replace(/[·、,，\s]/g, '');
+    const out = [];
+    for (let i = 0; i + 2 <= t.length; i++) out.push(t.slice(i, i + 2));
+    return out;
+}
+function nodeHit(text, out) { return grams(text).some(g => out.includes(g)); }
+
+const MODE_LINE = {
+    during: '织入规则: 在原文动作进行到一半时自然织入, 原有动作不停顿, 新内容与原动作并行展开',
+    before: '织入规则: 织入内容作为原动作的前置铺垫, 由片段开头的互动自然升级',
+    after: '织入规则: 织入内容在原动作收尾后延续发生, 情绪与身体状态承接收尾时的状态'
+};
 
 /* ================= UI ================= */
 const WP_CSS = `
@@ -219,8 +233,6 @@ export function html() {
 }
 
 /* ================= 渲染 ================= */
-function poolAtoms() { let o = []; bus.emit('lexicon:pool', { set: v => { o = v || []; } }); return o; }
-
 function renderAtomChips() {
     const box = MROOT.querySelector('#wp_atoms');
     if (!box) return;
@@ -381,6 +393,7 @@ const MODE_LINE = {
 
 /* ================= 接线图 ================= */
 async function makePreview() {
+    if (wpRunning) { stat('⏳ 有任务运行中, 请等待'); return; }
     const w = wp();
     if (!w.nodes.length) { stat('❌ 先选路标'); return; }
     const forced = w.orderMode === 'forced';
@@ -388,14 +401,16 @@ async function makePreview() {
     const tail = (MROOT.querySelector('#wp_frag').value || '').slice(-200);
     const rulesTx = rulesBlockText();
     const mk = maskCfg();
+    wpRunning = true;
     stat('接线师思考中(自动掩码)…');
     let out = null;
-    for (const lv of ['soft', 'hard']) {
-        const parts = [tail, list, rulesTx].join('\u0000');
-        const m = maskText(parts, lv, mk.customWords || []);
-        const seg = m.text.split('\u0000');
-        const legend = Object.entries(m.map).map(([c, x]) => `${c}=${x}`).join('；');
-        const raw = await llm(`你是剧情接线师。只输出"接线图", 不写正文。
+    try {
+        for (const lv of ['soft', 'hard']) {
+            const parts = [tail, list, rulesTx].join('\u0000');
+            const m = maskText(parts, lv, mk.customWords || []);
+            const seg = m.text.split('\u0000');
+            const legend = Object.entries(m.map).map(([c, x]) => `${c}=${x}`).join('；');
+            const raw = await llm(`你是剧情接线师。只输出"接线图", 不写正文。
 格式: 每行一个路标, 按叙事逻辑排序: [路标] → 一句因果(由谁/因何契机在此刻引出)。
 全部路标必须包含。顺序${forced ? '必须按给定顺序' : '由你按因果安排'}。动机贴合上下文, 拒绝平淡套路。
 敏感词已代号化, 输出沿用代号原样书写, 禁止还原。
@@ -406,10 +421,11 @@ ${seg[0] || '（无）'}
 ${seg[2] || '（无）'}
 【路标·代号】
 ${seg[1] || ''}`, { label: '接线图·' + lv });
-        if (isRefusalLike(raw)) continue;
-        out = unmaskText(String(raw || '').trim(), m.map);
-        if (out) break;
-    }
+            if (isRefusalLike(raw)) continue;
+            out = unmaskText(String(raw || '').trim(), m.map);
+            if (out) break;
+        }
+    } finally { wpRunning = false; }
     if (!out) { stat('❌ 接线图两档均被拦截——可直接点生成跳过'); return; }
     w.preview = out; save(); renderPrev();
     stat('✅ 接线图已出——确认后出正文, 或重掷/跳过');
@@ -417,12 +433,13 @@ ${seg[1] || ''}`, { label: '接线图·' + lv });
 
 /* ================= 织入生成 ================= */
 async function wpGenerate() {
+    if (wpRunning) { stat('⏳ 有任务运行中, 请等待'); return; }
     const w = wp();
     const fragEl = MROOT.querySelector('#wp_frag');
     const frag = (fragEl.value || '').trim();
     const src = MROOT.querySelector('#wp_src').value;
     if (!frag) { stat('❌ 待改写片段为空——截取/选中/直接粘贴'); return; }
-    if (!w.nodes.length) { stat('❌ 至少点选 1 个事件类路标'); return; }
+    if (!w.nodes.length) { stat('❌ 至少点选 1 个路标'); return; }
     if (!w.nodes.some(n => n.type === '事件')) { stat('❌ 至少需要 1 个事件类路标(做什么)'); return; }
     /* 片段在源文本中的定位(供写回) */
     if (w.fs < 0 || w.src.slice(w.fs, w.fe) !== frag) {
@@ -436,17 +453,19 @@ async function wpGenerate() {
     const mode = MROOT.querySelector('#wp_mode').value;
     const genMode = MROOT.querySelector('#wp_gen').value;
     const forced = w.orderMode === 'forced';
-    const nodes = w.nodes;
+    /* 快照路标: 生成期间用户改动列表不影响本轮验收 */
+    const nodes = [...w.nodes];
     const list = nodes.map((n, i) => forced ? `${i + 1}. [${n.type}] ${n.text}` : `- [${n.type}] ${n.text}`).join('\n');
     const orderLine = forced
         ? '· 路标必须按编号顺序依次出现(顺序之间的因果过渡由你原创)'
         : '· 路标出现顺序由你按因果关系自行安排';
     const modeLine = MODE_LINE[mode] || MODE_LINE.during;
     const rulesTx = rulesBlockText();
-    const usePrev = !!w.preview;
+    const usePrev = w.wantPrev && !!w.preview;
     const prevBlock = usePrev ? `【接线图·已确认, 按此执行】\n${w.preview}` : '';
     const btn = MROOT.querySelector('#wp_go');
     btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = '⏳ 织入中…';
+    wpRunning = true;
 
     const mk = maskCfg();
     const attempts = genMode === 'plain'
@@ -498,9 +517,11 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
     } catch (e) {
         stat('❌ 织入失败: ' + ((e && e.message) || e));
         btn.disabled = false; btn.textContent = oldTxt;
+        wpRunning = false;
         return;
     }
     btn.disabled = false; btn.textContent = oldTxt;
+    wpRunning = false;
     if (!out) { stat('❌ 各档均被拦截/失败——①换通道 ②弱化路标措辞 ③稍后再试'); return; }
     w.result = out; save();
     MROOT.querySelector('#wp_out').value = out;
@@ -547,7 +568,6 @@ export function mount(root) {
     const ordEl = root.querySelector(`#wp_ord_${w.orderMode === 'forced' ? 'forced' : 'free'}`);
     if (ordEl) ordEl.checked = true;
     root.querySelector('#wp_wantprev').checked = !!w.wantPrev;
-    renderAll();
 
     /* ① 文本 */
     root.querySelector('#wp_file').addEventListener('change', async (ev) => {
@@ -634,7 +654,11 @@ export function mount(root) {
         wp().orderMode = chk ? chk.value : 'free';
         save(); renderNodes();
     }));
-    root.querySelector('#wp_wantprev').addEventListener('change', (ev) => { wp().wantPrev = ev.target.checked; save(); });
+    root.querySelector('#wp_wantprev').addEventListener('change', (ev) => {
+        wp().wantPrev = ev.target.checked;
+        if (!ev.target.checked) { wp().preview = ''; renderPrev(); }   /* 取消勾选即弃用接线图 */
+        save();
+    });
 
     /* 生成 */
     root.querySelector('#wp_go').addEventListener('click', async () => {
