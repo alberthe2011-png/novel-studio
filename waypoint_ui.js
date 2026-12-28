@@ -120,7 +120,7 @@ export function init(通) {
     $('#wp_atom_q').addEventListener('input', () => renderAtomChips());
     $('#wp_addevb').addEventListener('click', () => {
         const v = $('#wp_addev').value.trim();
-        if (!v) { 通.stat('❌ 先输入自由事件'); return; }
+        if (!v) { 通.stat('❌ 先输入自定义事件'); return; }
         toggleNode('事件', v);
         const P = 通.pools();
         if (!P['事件'].includes(v)) { P['事件'].push(v); save(); }
