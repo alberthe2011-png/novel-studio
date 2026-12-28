@@ -1,4 +1,4 @@
-/* W·路标织入 — 共享库 v3.4b(数据层 + 纯工具 + 接线对账) 所有共享名字只声明一次 */
+/* W·路标织入 — 共享库 v3.5(数据层 + 纯工具 + 素材组装 + 接线对账) 所有共享名字只声明一次 */
 import { ext, project, save, bus } from './core.js';
 
 export const TYPES = ['事件', '契机', '转折', '口味', '事后', '定位'];
@@ -44,13 +44,13 @@ export function 恢复默认规律() {
     save();
 }
 
-/* ================= v3.4 新增常量 ================= */
-export const HISTORY_MAX = 10;    /* 【项7】历史/撤销栈上限 */
-export const FULL_CAP = 8000;     /* 【项8】scope=full 输入截断上限 */
-export const WEAVE_MARK = '‸';    /* 【项5】织入点标记符(U+2038) */
-export const WORDS_CAP = 6000;    /* 【项8】目标字数上限 */
-export const INPUT_WARN = 12000;  /* 【项8】输入预算警告阈值 */
-export const ASSETS_CAP = 2000;   /* 【项1】素材块总字数上限 */
+/* ================= 常量 ================= */
+export const HISTORY_MAX = 10;    /* 历史/撤销/方案历史栈上限 */
+export const FULL_CAP = 8000;     /* scope=full 输入截断上限 */
+export const WEAVE_MARK = '‸';    /* 织入点标记符(U+2038) */
+export const WORDS_CAP = 6000;    /* 目标字数上限 */
+export const INPUT_WARN = 12000;  /* 输入预算警告阈值 */
+export const ASSETS_CAP = 2000;   /* 素材块总字数上限 */
 
 /* ================= 接线对账 ================= */
 const HANDLED = new Set();
@@ -65,8 +65,11 @@ export const ALL_IDS = [
     '#wp_atom_q', '#wp_addevb',
     '[data-wpadd="契机"]', '[data-wpadd="转折"]', '[data-wpadd="口味"]', '[data-wpadd="事后"]', '[data-wpadd="定位"]',
     '#wp_mgr', 'input[name="wp_ord"]', '#wp_useassets',
-    /* 【v3.4b·A】B表开关+自加词管理恢复, 补回对账 */
     '#wp_btg', '#wp_wmgb', '#wp_wadd',
+    /* 【v3.5】D 接线方案 / E 全部存档 / F 素材面板 */
+    '#wp_plan', '#wp_planopen', '#wp_plango', '#wp_plansave', '#wp_planhide',
+    '#wp_starall',
+    '#wp_assetbox_tg', '#wp_assetsave', '#wp_assetreset', '#wp_assetreload',
     '#wp_go', '#wp_clear', '#wp_chn', '#wp_back', '#wp_undo', '#wp_histbtn',
     '#wp_copy', '#wp_dlout', '#wp_dlsrc', '#wp_errclear'
 ];
@@ -80,16 +83,59 @@ export function wp() {
         frag: '', fs: -1, fe: -1, origFrag: '',
         nodes: [], orderMode: 'free',
         scope: 'ctx', result: '',
-        genMode: 'masked-soft',   /* 【v3.4b·B】掩码定档: masked-soft | masked-hard | plain(用户定死, 不自动轮换) */
-        useAssets: true,   /* 【项1】工程素材增强开关 */
-        history: []        /* 【项7】生成/写回历史栈 */
+        genMode: 'masked-soft',
+        useAssets: true,
+        history: [],
+        /* 【v3.5·D】接线方案 */
+        plan: '', planHist: [],
+        /* 【v3.5·F】素材配置: 各类开关 / 覆盖文本(空=自动) / 原子细节按名开关 */
+        assetCfg: { style: true, speech: true, state: true, atoms: true },
+        assetOv: { style: '', speech: '', state: '', atoms: '' },
+        atomSel: {}
     };
     w.nodes ??= []; w.hits ??= [];
     w.history ??= [];
+    w.planHist ??= [];
+    w.plan ??= '';
     w.useAssets ??= true;
-    /* 旧值兼容: 老数据里的 'masked' 映射为 'masked-soft' */
+    w.assetCfg ??= { style: true, speech: true, state: true, atoms: true };
+    w.assetOv ??= { style: '', speech: '', state: '', atoms: '' };
+    w.atomSel ??= {};
     if (w.genMode !== 'masked-soft' && w.genMode !== 'masked-hard' && w.genMode !== 'plain') w.genMode = 'masked-soft';
     return w;
+}
+
+/* ================= v3.5·F 素材自动组装(唯一实现, gen/ui 共用) =================
+ * 返回 { style:{head,text}, speech:{head,text}, state:{head,text},
+ *        atoms:{head, text, names:[...], dets:[{name,text}] } }
+ * text 为空串 = 该类当前无内容 */
+export function assetBlocks(nodes) {
+    let ir = {}; bus.emit('extract:ir', { set: v => { ir = v || {}; } });
+    let chars = []; bus.emit('characters:list', { set: v => { chars = v || []; } });
+    const hero = (chars[0] || {}).name || '';
+    let speech = ''; bus.emit('characters:speech', { name: hero, set: v => { speech = v || ''; } });
+    let state = ''; bus.emit('characters:stateText', { name: hero, set: v => { state = v || ''; } });
+    let pool = []; bus.emit('lexicon:pool', { set: v => { pool = v || []; } });
+    const L1 = ir.L1 || {};
+    const samples = (L1.samples || []).slice(0, 3).map(s => '- ' + s).join('\n');
+    const style = { head: '【文风锚·例句】', text: samples ? `POV: ${L1.pov || '第三人称'}｜标签: ${(L1.tags || []).join('/')}\n${samples}` : '' };
+    const sp = String(speech || '').trim();
+    const speechB = { head: `【语感库·${hero || '主角'}】`, text: (sp && sp !== '{}') ? sp.slice(0, 600) : '' };
+    const st = String(state || '').trim();
+    const stateB = { head: '【状态卡·基准】', text: st ? st.slice(0, 300) : '' };
+    const evNames = (nodes || []).filter(n => n.type === '事件').map(n => n.text);
+    const detsList = evNames.map(nm => pool.find(a => a.name === nm)).filter(Boolean).map(a => {
+        const six = a.six ? Object.entries(a.six).filter(([, v]) => String(v || '').trim()).map(([k, v]) => `${k}:${v}`).join('｜') : '';
+        const steps = (a.steps || []).slice(0, 6).map((s, i) => `${i + 1}. ${s}`).join('\n');
+        return { name: a.name || '?', text: `◆${a.name}${six ? '｜' + six : ''}${steps ? '\n' + steps : ''}` };
+    });
+    const atoms = {
+        head: '【事件路标·原子细节】',
+        names: detsList.map(d => d.name),
+        dets: detsList,
+        text: detsList.map(d => d.text).join('\n')
+    };
+    return { style, speech: speechB, state: stateB, atoms };
 }
 
 export const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -137,7 +183,6 @@ export function updateSrcLen(rootEl) {
     if (el) el.textContent = '源文本: ' + ((srcEl && srcEl.value) || '').length + '字';
 }
 
-/* 三段式拆分(修a): 前段/后段原文本地保留, 上下文窗口发LLM */
 export function splitForWeave(frag, p, win) {
     const s = String(frag || '');
     const pos = Math.max(0, Math.min(s.length, Number(p) || 0));
@@ -156,14 +201,12 @@ export const WP_CSS = `
 .wp-sec{border:1px solid var(--SmartThemeBorderColor,#666);border-radius:8px;padding:6px 8px;margin:8px 0}
 .wp-sec b.cat{font-size:12px;cursor:pointer}
 .wp-fold{max-height:220px;overflow:auto}
-/* 【v3.4 体验层】六类色标 */
 .wp-c-事件{border-color:#7c3aed}
 .wp-c-契机{border-color:#2e8b57}
 .wp-c-转折{border-color:#c8a24a}
 .wp-c-口味{border-color:#4a90d9}
 .wp-c-事后{border-color:#b06f2e}
 .wp-c-定位{border-color:#9463bd}
-/* 【v3.4】预算行与历史 */
 #wp_budget{font-size:11px;opacity:.85}
 .wp-hrow{display:flex;gap:6px;align-items:center;border-bottom:1px dashed var(--SmartThemeBorderColor,#444);padding:2px 0;cursor:pointer;font-size:12px}
 .wp-hrow:hover{color:#c4b5fd}`;
