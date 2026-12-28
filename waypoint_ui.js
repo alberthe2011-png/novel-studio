@@ -1,7 +1,6 @@
 /* W·路标织入 — 子程序·界面渲染
- * 职责: 原子chips / 词池chips(六类·含事件·折叠·分组·限高) / 已选路标 / 提示 / 规律库编辑 / B表开关+自加词管理 / 接线图对话框
+ * 职责: 原子chips / 词池chips(六类·含事件·折叠·分组·限高) / 已选路标 / 提示 / 规律库编辑 / B表开关+自加词管理 / 接线图内嵌区
  * 数据与工具全部经「通道」取自主程序, 本文件无重复声明
- * 兼容性: 对旧骨架做了空值守卫, 第三批主程序到位后新功能自动激活
  */
 import { save, bus, downloadJSON, safeJSON } from './core.js';
 
@@ -9,15 +8,12 @@ export function init(通) {
     const S = s => 通.root().querySelector(s);
     const esc = 通.esc, escAttr = 通.escAttr, enc = 通.enc, dec = 通.dec;
     let mgrMode = false;
-    const fold = {};   /* 词池折叠状态(键: 类|组) */
 
-    /* 守卫式接线: 元素缺失时跳过(旧骨架兼容), 不中断后续绑定 */
     function 接(sel, ev, fn) {
         try { const el = S(sel); if (el) el.addEventListener(ev, fn); }
         catch (e) { console.error('[WP-ui]', sel, e); }
     }
 
-    /* ---- 渲染 ---- */
     function renderAtomChips() {
         const box = S('#wp_atoms');
         if (!box) return;
@@ -37,9 +33,8 @@ export function init(通) {
         const w = 通.wp();
         通.TYPES.forEach(cat => {
             const box = S('#wp_ch_' + cat);
-            if (!box) return;                       /* 事件容器第三批到位后激活 */
+            if (!box) return;
             const words = 通.catWords(cat);
-            /* 分组: 预置词归'预置'/'接触单元'; 自加词支持 '组名:词' 前缀 */
             const gm = {}; const order = [];
             words.forEach(word => {
                 const isCustom = (P[cat] || []).includes(word);
@@ -77,7 +72,6 @@ export function init(通) {
                 save(); renderPools(); renderNodes();
             }));
         });
-        /* 类头点击折叠/展开(第三批主程序的头有 id, 旧骨架自动跳过) */
         通.TYPES.forEach(cat => {
             const head = S('#wp_hd_' + cat);
             if (!head || head.dataset.bound) return;
@@ -95,7 +89,6 @@ export function init(通) {
         const i = w.nodes.findIndex(n => n.type === cat && n.text === text);
         if (i >= 0) w.nodes.splice(i, 1);
         else w.nodes.push({ type: cat, text });
-        if (w.wantPrev) { w.preview = ''; renderPrev(); }
         save();
         renderPools(); renderAtomChips(); renderNodes();
     }
@@ -146,11 +139,11 @@ export function init(通) {
         box.querySelectorAll('[data-wprt]').forEach(ta => ta.addEventListener('change', () => { 通.rules()[ta.dataset.wprt].tx = ta.value; save(); }));
     }
 
-    /* B表开关行 + 自加词管理 (依赖 mask2/第三批骨架, 缺失自动跳过) */
+    /* B表开关行 + 自加词管理 */
     function renderBLine() {
         const el = S('#wp_bline');
         if (!el || !通.mask2) return;
-        el.textContent = 'B表掩码: ' + (通.mask2.bOn() ? '✅ 开启' : '⬜ 关闭') + '｜自加词 ' + 通.mask2.wayWords().length + ' 个';
+        el.textContent = 'B表' + (通.mask2.bOn() ? '开启' : '关闭') + '｜自加词 ' + 通.mask2.wayWords().length + ' 个';
     }
     function renderWordsMgr() {
         const box = S('#wp_words_box');
@@ -163,15 +156,20 @@ export function init(通) {
         }));
     }
 
+    /* 接线图内嵌区(非悬浮): 展开显隐 + 记录导航文字 */
     function renderPrev() {
         const w = 通.wp();
         const box = S('#wp_prevbox');
         if (!box) return;
-        box.style.display = w.preview ? 'flex' : 'none';
+        box.style.display = w.prevOpen ? '' : 'none';
+        const arr = w.prevHist || [];
+        const idx = Math.min(Math.max(0, w.prevIdx ?? 0), Math.max(0, arr.length - 1));
+        const nav = S('#wp_prev_nav');
+        if (nav) nav.textContent = arr.length ? `第${idx + 1}/${arr.length}条 · ${new Date(arr[idx].ts).toLocaleTimeString()}` : '（暂无记录——点「🧭 生成接线图」生成）';
+        const del = S('#wp_pv_del');
+        if (del) del.disabled = !arr.length;
         const tx = S('#wp_prev_tx');
-        if (tx && w.preview) {
-            if ('value' in tx) tx.value = w.preview; else tx.textContent = w.preview;
-        }
+        if (tx && document.activeElement !== tx && 'value' in tx) tx.value = w.prev || '';
     }
 
     /* ---- 绑定 ---- */
@@ -206,11 +204,6 @@ export function init(通) {
         通.wp().orderMode = chk ? chk.value : 'free';
         save(); renderNodes();
     }));
-    接('#wp_wantprev', 'change', (ev) => {
-        通.wp().wantPrev = ev.target.checked;
-        if (!ev.target.checked) { 通.wp().preview = ''; renderPrev(); }
-        save();
-    });
     接('#wp_ruletg', 'click', () => {
         const box = S('#wp_rulebox');
         const open = box.style.display !== 'none';
@@ -242,10 +235,13 @@ export function init(通) {
             通.stat('✅ 已导入规律配置');
         } catch (e) { 通.stat('❌ 导入失败: ' + e.message); }
     });
-    /* B表开关 + 自加词管理(第三批主程序的容器, 旧骨架自动跳过) */
+    /* B表开关 + 自加词管理(容器在④生成区) */
     接('#wp_btg', 'click', () => {
         if (!通.mask2) { 通.stat('⚠ mask2 未装载'); return; }
-        通.mask2.bSet(!通.mask2.bOn()); renderBLine();
+        通.mask2.bSet(!通.mask2.bOn());
+        renderBLine();
+        const btg = S('#wp_btg');
+        if (btg) btg.textContent = '🅱 B表掩码: ' + (通.mask2.bOn() ? '✅' : '⬜');
         通.stat(通.mask2.bOn() ? '✅ B表掩码已开启' : '⬜ B表掩码已关闭');
     });
     接('#wp_wmgb', 'click', () => {
