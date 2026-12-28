@@ -1,10 +1,15 @@
-/* W·路标织入 — 共享库 v3.7(数据层 + 纯工具 + 素材组装 + 接线对账) 所有共享名字只声明一次
- * 【v3.7·三文件工作台】数据层改三槽:
+/* W·路标织入 — 共享库 v3.8(数据层 + 纯工具 + 素材组装 + 接线对账) 所有共享名字只声明一次
+ * 【v3.8·三文件并行】新增内存态任务表:
+ *   任务表: { 槽号: 'plan'|'text' } —— 每个文件各自最多挂一个生成任务, 不同文件并行互不阻塞
+ *   完成提醒: { 槽号: '✅…' } —— 后台完成的任务在此留信, 用户切回该文件时播报一次
+ *   两者只存内存、永不落盘: 刷新页面=在跑任务作废(已完成成果在工程数据里, 不丢)
+ *   任务起/任务停 会 emit bus 'wp:taskchanged' → ui 重画槽条+同步按钮
+ * 【v3.7·三文件工作台】数据层三槽:
  *   p.artifacts.waypoint = { cur, slots:[文件1, 文件2, 文件3] }
  *   每槽独立: 源文本/片段定位/已选路标/排序/接线方案+历史+指令/结果/生成历史/素材配置/生成参数
  *   全局总库不变: 词池(ext.waypools)/规律(ext.wayrules)/B表(ext.wayMaskB/wayWords) —— 跨槽跨工程共用
  *   旧版平铺单份数据首次读取自动整体迁入「文件1」, 一字不丢
- *   wp() 永远返回"当前槽" —— 生成引擎(waypoint_gen.js)零改动自动跟随当前文件
+ *   wp() 永远返回"当前槽"
  */
 import { ext, project, save, bus } from './core.js';
 
@@ -83,6 +88,24 @@ export const ALL_IDS = [
 ];
 export function 对账(list) { return (list || ALL_IDS).filter(s => !HANDLED.has(s)); }
 export function errMsg(e) { return String((e && e.message) || e); }
+
+/* ================= 任务表(v3.8·三文件并行·内存态不落盘) =================
+ * 每个文件各自最多挂一个生成任务('plan'=接线方案 / 'text'=织入正文); 不同文件并行互不阻塞
+ * 完成提醒: 后台完成的任务在此留信, 用户切回该文件时由 ui 播报一次并清除
+ * 任务起/停 会 emit bus 'wp:taskchanged' → ui 重画槽条 + 同步当前文件的按钮忙闲 */
+export const 任务表 = {};
+export const 完成提醒 = {};
+export function 任务查(idx) { return 任务表[idx] || null; }
+export function 任务数() { return Object.keys(任务表).length; }
+export function 任务起(idx, kind) {
+    任务表[idx] = (kind === 'plan') ? 'plan' : 'text';
+    try { bus.emit('wp:taskchanged', { idx, kind: 任务表[idx] }); } catch (e) { console.error('[WP]taskchanged', e); }
+}
+export function 任务停(idx, msg) {
+    delete 任务表[idx];
+    if (msg) 完成提醒[idx] = msg;
+    try { bus.emit('wp:taskchanged', { idx }); } catch (e) { console.error('[WP]taskchanged', e); }
+}
 
 /* ================= 槽位数据层(v3.7·三文件工作台) =================
  * 每槽独立: 源文本/片段定位/已选路标/排序/接线方案+历史+指令/结果/生成历史/素材配置/生成参数
