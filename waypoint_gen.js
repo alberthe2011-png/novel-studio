@@ -1,8 +1,8 @@
-/* W·路标织入 — 子程序·生成引擎 v3.5
- * 【v3.5·D】genWiring(): AI生成行式接线方案(入历史); wpGenerate(true)按方案出正文:
- *          方案文本走PB槽位(已锁索引); 验收集=方案中出现的路标(删行不验收); 普通生成不受影响
- * 【v3.5·F】素材组装改读配置(assetCfg开关/assetOv覆盖/atomSel原子级), 自动组装统一走lib assetBlocks
- * 其余: 三档定档 / 还原v2+残留扫描 / ‸织入点 / scope三档 / 预算行 / 历史+撤销 / progress
+/* W·路标织入 — 子程序·生成引擎 v3.5b
+ * 【v3.5b·接线指令】genWiring 提示词注入【用户接线指令·必须遵守】(读 w.planReq, 留空整块省略);
+ *          与输出格式冲突时以格式为准, 指令落实到内容安排
+ * 其余同 v3.5: D按方案出正文(PB槽)/验收联动 / E路标存档(ui侧) / F素材按配置组装(读assetOv覆盖) /
+ *          三档定档 / 还原v2+残留扫描 / ‸织入点 / scope三档 / 预算行 / 历史+撤销 / progress
  */
 import { project, save, llm, isRefusalLike, download, bus } from './core.js';
 import { maskText, unmaskText, LEGEND } from './mask.js';
@@ -32,7 +32,7 @@ export function init(通) {
         return { segs: a.text.split('\u0000'), map: a.map };
     }
 
-    /* 【v3.4b·C】还原器v2 */
+    /* 还原器v2 */
     function unmaskV2(text, map) {
         let out = unmaskText(text || '', map);
         if (!map) return out;
@@ -78,7 +78,7 @@ export function init(通) {
         return [...found];
     }
 
-    /* 【v3.5·F】素材组装: 读用户配置(开关/覆盖/原子勾选), 自动内容统一取自 lib buildAssets */
+    /* 【F】素材组装: 读用户配置(开关/覆盖/原子勾选), 自动内容统一取自 lib buildAssets */
     function gatherAssets(nodes, w) {
         if (w.useAssets === false) return [];
         const A = buildAssets(nodes);
@@ -114,7 +114,7 @@ export function init(通) {
         return `预算: 输入≈${input}字(上下文${ctxLen}+路标${nlLen}+规律${rbLen}+素材${assetLen})｜输出≈${words}字${warn.length ? '｜' + warn.join('；') : ''}`;
     }
 
-    /* =================【v3.5·D】接线方案生成 ================= */
+    /* =================【v3.5·D】接线方案生成(【v3.5b】注入用户接线指令) ================= */
     async function genWiring() {
         if (running) { 通.stat('⏳ 有任务运行中, 请等待'); return; }
         const w = 通.wp();
@@ -128,6 +128,8 @@ export function init(通) {
         const forced = w.orderMode === 'forced';
         const list = w.nodes.map((n, i) => forced ? `${i + 1}. [${n.type}] ${n.text}` : `- [${n.type}] ${n.text}`).join('\n');
         const rulesTx = 通.rulesBlockText();
+        /* 【v3.5b】用户接线指令(留空不注入) */
+        const planReq = String(w.planReq || '').trim();
         const btn = $('#wp_plan');
         if (btn) { btn.disabled = true; var oldTxt = btn.textContent; btn.textContent = '⏳ 方案生成中…'; }
         running = true;
@@ -135,8 +137,7 @@ export function init(通) {
             通.stat('🧭 接线方案生成中…');
             const prompt = `你是NSFW织入的接线策划。一组路标将被织入一段正文的织入点(程序负责拼接, 你只产出方案文本)。请设计"接线方案": 为每个路标写一行, 说明它由谁/因何引出、与相邻路标如何过渡。
 【格式】每行一条: [类型]路标词 —— 一句因果/过渡说明(≤30字); 最后一行以"收束:"开头, 说明结尾如何接回原文。
-${forced ? '【顺序】严格按下方编号顺序排列, 不得调换\n' : '【顺序】可由你按因果重排, 但不得丢失任何路标\n'}只输出方案行, 不要解释、不要标题、不要空行。
-${rulesTx ? `【织入纪律】\n${rulesTx}\n` : ''}【织入点上下文摘要】(理解衔接用, 不写进方案)
+${forced ? '【顺序】严格按下方编号顺序排列, 不得调换\n' : '【顺序】可由你按因果重排, 但不得丢失任何路标\n'}${planReq ? `【用户接线指令·必须遵守】(若与本格式冲突, 以格式为准, 指令落实到内容安排中)\n${planReq}\n` : ''}${rulesTx ? `【织入纪律】\n${rulesTx}\n` : ''}【织入点上下文摘要】(理解衔接用, 不写进方案)
 ${ctx}
 【路标清单】
 ${list}`;
@@ -153,7 +154,7 @@ ${list}`;
             const box = $('#wp_planbox');
             if (box) box.style.display = '';
             通.全部刷新();
-            通.stat(`✅ 接线方案已生成(${plan.length}字)——可多轮编辑微调, 满意后点「✅ 按此方案出正文」; 也可直接改方案文本`);
+            通.stat(`✅ 接线方案已生成(${plan.length}字${planReq ? '｜已遵循接线指令' : ''})——可多轮编辑微调, 满意后点「✅ 按此方案出正文」`);
         } finally {
             if (btn) { btn.disabled = false; btn.textContent = oldTxt; }
             running = false;
@@ -169,7 +170,6 @@ ${list}`;
         if (!rawFrag) { 通.stat('❌ 待改写片段为空——截取/选中/直接粘贴'); return; }
         if (!w.nodes.length) { 通.stat('❌ 至少点选 1 个路标'); return; }
         if (!w.nodes.some(n => n.type === '事件')) { 通.stat('❌ 至少需要 1 个事件类路标(做什么)'); return; }
-        /* 【v3.5·D】方案: 优先取方案框当前内容(所见即所发), 存档 */
         let planTxt = '';
         if (withPlan) {
             const txEl = $('#wp_plan_tx');
@@ -206,7 +206,6 @@ ${list}`;
         }
         const forced = w.orderMode === 'forced';
         const nodes = [...w.nodes];
-        /* 【v3.5·D】带方案时: PB槽位=方案块; 验收集=方案中出现的路标(删行不验收) */
         const PB = planTxt ? `【接线图·已确认, 按此执行——顺序/因果以接线图为准】\n${planTxt}` : '';
         const usePlan = !!planTxt;
         const wired = usePlan ? nodes.filter(n => planTxt.includes(n.text)) : nodes;
@@ -218,6 +217,8 @@ ${list}`;
             : (forced ? '· 路标必须按编号顺序依次出现(顺序之间的因果过渡由你原创)' : '· 路标出现顺序由你按因果关系自行安排');
         const modeLine = 通.MODE_LINE()[mode] || 通.MODE_LINE().during;
         const rulesTx = 通.rulesBlockText();
+        const PB_EMPTY = '';
+        const PB_SLOT = PB || PB_EMPTY;
         const useAssets = w.useAssets !== false;
         const pickedBlocks = gatherAssets(nodes, w);
         const ASSETS0 = pickedBlocks.map(b => b.head + '\n' + b.text).join('\n\n');
@@ -235,7 +236,7 @@ ${list}`;
         try {
             for (let t2 = 0; t2 < 2; t2++) {
                 通.stat(`织入生成中(${label}${t2 ? '·补写重试' : ''})…`);
-                let CTX = CTX0, NL = list, RB = rulesTx, PBx = PB, ASSETS = ASSETS0, map = null;
+                let CTX = CTX0, NL = list, RB = rulesTx, PBx = PB_SLOT, ASSETS = ASSETS0, map = null;
                 if (masked) {
                     const r = maskParts([CTX, NL, RB, PBx, ASSETS], lv, mk.customWords || []);
                     CTX = r.segs[0] || ''; NL = r.segs[1] || ''; RB = r.segs[2] || ''; PBx = r.segs[3] || ''; ASSETS = r.segs[4] || '';
@@ -357,7 +358,6 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
             通.stat('❌ 织入失败: ' + errMsg(e));
         });
     });
-    /* 【v3.5·D】按方案出正文(ui读好方案存档后发请求) */
     通.订阅('方案出正文请求', () => {
         wpGenerate(true).catch(e => {
             const b = $('#wp_go');
