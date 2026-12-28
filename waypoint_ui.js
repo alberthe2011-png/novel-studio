@@ -1,8 +1,8 @@
-/* W·路标织入 — 子程序·界面渲染 v3.6b
- * 【v3.6b·角色包】素材"语感库"升级为"角色包"(所选角色完整档案: 语感库全量>性格>说话风格>关系>台词>外貌, 总截600字)
- *          + 角色下拉(列出C·角色全部, 切换即写入覆盖字段, 生成立即生效) + 状态卡跟随所选角色
- *          单文件实现: 组装在ui完成写入覆盖字段, gen按既有"覆盖优先"逻辑零改动生效
- * 其余同 v3.6a: 六类统一折叠 / 全局搜索 / ➕存入并自动选中 / ⭐存档 / 方案盒 / B表 / 历史+撤销
+/* W·路标织入 — 子程序·界面渲染 v3.6c
+ * 【v3.6c·接线指令】init时在🧭按钮下方动态插入"接线指令"框(骨架文件零改动):
+ *          默认三行高/浏览器原生右下角拖拽可调/留空不生效; change存入 w.planReq(随工程持久)
+ * 其余同 v3.6b: 六类统一折叠 / 全局搜索自动展开 / ➕存入并自动选中 / ⭐存档 /
+ *          角色包+角色下拉+状态卡联动 / 方案盒 / B表 / 历史+撤销
  */
 import { save, bus, downloadJSON, safeJSON, project, readSmart } from './core.js';
 import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks } from './waypoint_lib.js';
@@ -13,13 +13,13 @@ export function init(通) {
     const catOpen = {};
     let assetBoxBuilt = false;
 
-    /* ================= 角色数据(经bus取C·角色, 零跨模块改动) ================= */
+    /* ================= 角色数据 ================= */
     function getChars() { let o = []; bus.emit('characters:list', { set: v => { o = v || []; } }); return o; }
     function pickChar(w) {
         const chars = getChars();
         return chars.find(c => c.name === w.assetChar) || chars[0] || null;
     }
-    /* 角色包组装: 优先级 语感库>性格>说话风格>关系>台词>外貌, 总截600字(超长丢低优先级段) */
+    /* 角色包组装: 语感库>性格>说话风格>关系>台词>外貌, 总截600字 */
     function charPackText(role, cap = 600) {
         if (!role) return '';
         const segs = [];
@@ -44,7 +44,6 @@ export function init(通) {
         if (!out && segs.length) out = segs.find(s => s.trim()).slice(0, cap);
         return out;
     }
-    /* 所选角色状态卡文本(与C·角色面板同格式) */
     function roleStateText(role) {
         if (!role) return '';
         const s = role.状态卡 || {};
@@ -229,7 +228,7 @@ export function init(通) {
         }));
     }
 
-    /* 【F】素材状态行(显示所选角色) */
+    /* 【F】素材状态行 */
     function renderAssets() {
         const el = S('#wp_assets_line');
         if (!el) return;
@@ -242,7 +241,7 @@ export function init(通) {
         el.textContent = `📎素材增强: 开｜角色:${role ? role.name : '(无)'}｜启用${onN}/4类｜文风${A.style.text ? '✓' : '✗'} 角色包${charPackText(role) ? '✓' : '✗'} 状态${roleStateText(role) ? '✓' : '✗'} 原子${A.atoms.names.length}个｜✏可查看/编辑`;
     }
 
-    /* 【F·角色包】素材详情面板 */
+    /* 【F】素材详情面板 */
     function buildAssetRows() {
         const box = S('#wp_assetrows');
         if (!box) return;
@@ -252,8 +251,8 @@ export function init(通) {
         const ov = w.assetOv || {};
         const sel = w.atomSel || {};
         const role = pickChar(w);
-        const autoSpeech = charPackText(role);        /* 角色包=所选角色600字档案 */
-        const autoState = roleStateText(role);        /* 状态卡=同一所选角色 */
+        const autoSpeech = charPackText(role);
+        const autoState = roleStateText(role);
         const chars = getChars();
         const charSelHtml = `<select data-achar class="text_pole" style="max-width:170px">${chars.length
             ? chars.map(c => `<option value="${escAttr(c.name)}" ${(w.assetChar || (chars[0] || {}).name) === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')
@@ -289,7 +288,6 @@ export function init(通) {
             save();
             renderAssets();
         }));
-        /* 【v3.6b】角色下拉: 切换即组装角色包+状态卡并写入覆盖字段(生成立即生效) */
         box.querySelectorAll('[data-achar]').forEach(sel => sel.addEventListener('change', () => {
             const w2 = 通.wp();
             w2.assetChar = sel.value;
@@ -365,6 +363,30 @@ export function init(通) {
 
     /* ---- 绑定 ---- */
     const R = () => 通.root();
+
+    /* 【v3.6c·接线指令】动态插入🧭按钮下方(骨架文件零改动):
+     * 默认三行高(rows=3), 浏览器原生右下角拖拽可调; change存入 w.planReq(随工程持久) */
+    (function insertPlanReq() {
+        const planBtn = S('#wp_plan');
+        if (!planBtn || S('#wp_planreq')) return;
+        const wrap = document.createElement('div');
+        wrap.innerHTML = `
+            <label>接线指令(可选·生成方案时随路标交给AI: 重点/注意事项/如何调整)</label>
+            <textarea id="wp_planreq" class="text_pole textarea_compact" rows="3" placeholder="例: 深夜浴室场景, 重点写羞耻感; 中途安排一次差点被发现的转折; 结尾收快一点; 避免道具与第三人登场"></textarea>`;
+        const btnRow = planBtn.closest('.ne-buttons');
+        if (btnRow) btnRow.insertAdjacentElement('afterend', wrap);
+        else planBtn.insertAdjacentElement('afterend', wrap);
+    })();
+    const reqTa = S('#wp_planreq');
+    if (reqTa) {
+        reqTa.value = 通.wp().planReq || '';
+        reqTa.addEventListener('change', () => {
+            通.wp().planReq = reqTa.value;
+            save();
+            通.stat('📝 接线指令已保存——下次🧭生成方案时随路标交给AI');
+        });
+    }
+
     接(R(), '#wp_atom_q', 'input', () => renderPools());
     ['事件', '契机', '转折', '口味', '事后', '定位'].forEach(cat => {
         const btnSel = cat === '事件' ? '#wp_addevb' : `[data-wpadd="${cat}"]`;
@@ -581,11 +603,12 @@ export function init(通) {
         const box = R().querySelector('#wp_assetrows');
         if (!box) return;
         const role = pickChar(w);
+        const A = assetBlocks(w.nodes || []);
         const autoOf = {
-            style: assetBlocks(w.nodes || []).style.text,
+            style: A.style.text,
             speech: charPackText(role),
             state: roleStateText(role),
-            atoms: assetBlocks(w.nodes || []).atoms.text
+            atoms: A.atoms.text
         };
         (w.assetOv ??= {});
         box.querySelectorAll('[data-aov]').forEach(ta => {
