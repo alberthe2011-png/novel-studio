@@ -1,8 +1,7 @@
-/* W·路标织入 — 子程序·界面渲染 v3.4
- * 职责: 原子chips / 词池chips(六类·折叠·分组·限高·全类搜索·色标) / 已选路标 / 提示 /
- *       规律库编辑 / 📎素材状态行 / 🕘历史面板 / 文本载入(读文件/粘贴/S1/截取/取所选) / 📍织入点标记
- * 【v3.4】P0修复(接走lib版, 治愈"接 is not defined"崩溃) / P1: 文本五件套接线 /
- *          全类搜索+色标+限高220px(体验) / renderPrev随接线图域摘除(P2再回)
+/* W·路标织入 — 子程序·界面渲染 v3.4b
+ * 【v3.4b·A】恢复 B表开关(#wp_btg)/自加词管理(#wp_wmgb/#wp_wadd)/自加词列表(#wp_wlist) 渲染与绑定
+ * 【v3.4b·B】#wp_gen 三档 change 存档
+ * 其余同 v3.4: 全类搜索/色标/素材状态/历史面板/文本五件套/📍织入点
  */
 import { save, bus, downloadJSON, safeJSON, project, readSmart } from './core.js';
 import { 接, esc, escAttr, enc, dec, WEAVE_MARK } from './waypoint_lib.js';
@@ -31,7 +30,7 @@ export function init(通) {
         const P = 通.pools();
         const w = 通.wp();
         const qEl = S('#wp_atom_q');
-        const q = qEl ? qEl.value.trim().toLowerCase() : '';   /* 【体验】全类搜索: 原子+六类词池一并过滤 */
+        const q = qEl ? qEl.value.trim().toLowerCase() : '';
         const CU = 通.CONTACT_UNITS();
         通.TYPES.forEach(cat => {
             const box = S('#wp_ch_' + cat);
@@ -57,7 +56,6 @@ export function init(通) {
                     const del = (mgrMode && isCustom)
                         ? `<button class="menu_button" data-wpdel="${escAttr(enc(cat, x.full))}" style="flex:0 0 30px;padding:0 4px">✕</button>`
                         : '';
-                    /* 【体验】类型色标 wp-c-<类名> */
                     return `<span class="wp-chip${sel ? ' on' : ''} wp-c-${cat}" data-wpc="${escAttr(enc(cat, x.full))}">${esc(x.t)}</span>${del}`;
                 }).join('');
                 return `<div style="margin:2px 0"><b style="font-size:11px;opacity:.75">${esc(g)}</b><div class="wp-fold"${hide}>${items}</div></div>`;
@@ -74,7 +72,6 @@ export function init(通) {
                 save(); renderPools(); renderNodes();
             }));
         });
-        /* 折叠头(【v3.4】口味/事后已补 id, 六类均可折叠) */
         通.TYPES.forEach(cat => {
             const head = S('#wp_hd_' + cat);
             if (!head || head.dataset.bound) return;
@@ -94,7 +91,7 @@ export function init(通) {
         else w.nodes.push({ type: cat, text });
         save();
         renderPools(); renderAtomChips(); renderNodes();
-        if (w.useAssets !== false) renderAssets();   /* 【项1】事件路标变动 → 原子命中数联动 */
+        if (w.useAssets !== false) renderAssets();
     }
 
     function renderNodes() {
@@ -144,7 +141,32 @@ export function init(通) {
         box.querySelectorAll('[data-wprt]').forEach(ta => ta.addEventListener('change', () => { 通.rules()[ta.dataset.wprt].tx = ta.value; save(); }));
     }
 
-    /* 【项1】素材状态行(只读探测, 不取全文) */
+    /* 【v3.4b·A】B表开关 + 状态行 */
+    function renderB() {
+        const btn = S('#wp_btg');
+        if (btn) btn.textContent = 通.mask2 ? `🅱 B表掩码: ${通.mask2.bOn() ? '✅' : '⬜'}` : '🅱 B表掩码: 不可用';
+        const line = S('#wp_bline');
+        if (line) line.textContent = 通.mask2
+            ? `B表叠加${通.mask2.bOn() ? '生效中' : '已关闭'}｜自加词 ${通.mask2.wayWords().length} 个｜预置19词`
+            : 'mask2 未加载, 已回退A表';
+    }
+
+    /* 【v3.4b·A】自加词列表 */
+    function renderWList() {
+        const el = S('#wp_wlist');
+        if (!el) return;
+        const arr = 通.mask2 ? 通.mask2.wayWords() : [];
+        el.innerHTML = arr.length
+            ? arr.map(x => `<div class="wp-hrow" style="cursor:default"><span style="flex:1;min-width:0">${esc(x.w)} <span style="opacity:.6">${escAttr(x.c)}${x.note ? ' · ' + esc(x.note) : ''}</span></span><button class="menu_button" data-wxdel="${escAttr(x.c)}" style="flex:0 0 40px">✕</button></div>`).join('')
+            : '(无自加词)';
+        el.querySelectorAll('[data-wxdel]').forEach(b => b.addEventListener('click', () => {
+            if (!通.mask2) return;
+            try { 通.mask2.delWayWord(b.dataset.wxdel); renderWList(); renderB(); 通.stat('🗑 已删除自加词'); }
+            catch (e) { 通.stat('❌ ' + e.message); }
+        }));
+    }
+
+    /* 【项1】素材状态行 */
     function renderAssets() {
         const el = S('#wp_assets_line');
         if (!el) return;
@@ -165,7 +187,7 @@ export function init(通) {
         el.textContent = `📎素材增强: 开｜文风${hasStyle ? '✓' : '✗'} 语感${hasSpeech ? '✓' : '✗'} 状态${hasState ? '✓' : '✗'}｜事件原子命中${hits}/${evNames.length}${missing.length ? `｜缺${missing.join('/')}的块自动省略` : ''}`;
     }
 
-    /* 【项7】历史面板: 生成条目点击=回看填结果框(不自动写回); 写回条目供↩撤销定位 */
+    /* 【项7】历史面板 */
     function renderHistory() {
         const el = S('#wp_hist');
         if (!el) return;
@@ -188,12 +210,9 @@ export function init(通) {
         }));
     }
 
-    /* ---- 绑定(统一走 lib 接, 自动进对账登记) ---- */
+    /* ---- 绑定 ---- */
     const R = () => 通.root();
-
-    /* ② 全类搜索(原子+词池一并过滤) */
     接(R(), '#wp_atom_q', 'input', () => { renderAtomChips(); renderPools(); });
-    /* 自由事件 */
     接(R(), '#wp_addevb', 'click', () => {
         const v = S('#wp_addev').value.trim();
         if (!v) { 通.stat('❌ 先输入自由事件'); return; }
@@ -203,7 +222,6 @@ export function init(通) {
         S('#wp_addev').value = '';
         通.stat(`✅ 自由事件「${v}」已加入`);
     });
-    /* 自定义词(五类; 支持 组名:词 前缀, 半角冒号) */
     ['契机', '转折', '口味', '事后', '定位'].forEach(cat => {
         接(R(), `[data-wpadd="${cat}"]`, 'click', () => {
             const inp = R().querySelector('#wp_add_' + cat);
@@ -216,13 +234,11 @@ export function init(通) {
             save();
         });
     });
-    /* 管理模式(删自加词) */
     接(R(), '#wp_mgr', 'click', () => {
         mgrMode = !mgrMode;
         S('#wp_mgr').textContent = mgrMode ? '✅ 管理模式(点自加词旁✕删除)' : '⚙ 管理词池(删除自加词)';
         renderPools();
     });
-    /* 顺序模式 */
     接(R(), 'input[name="wp_ord"]', 'change', () => {
         const chk = R().querySelector('input[name="wp_ord"]:checked');
         通.wp().orderMode = chk ? chk.value : 'free';
@@ -260,7 +276,7 @@ export function init(通) {
             通.stat('✅ 已导入规律配置');
         } catch (e) { 通.stat('❌ 导入失败: ' + e.message); }
     });
-    /* 【P1】① 文本载入五件套(此前全部无绑定=死按钮) */
+    /* 文本五件套(P1) */
     接(R(), '#wp_file', 'change', async (ev) => {
         const f = ev.target.files[0];
         if (!f) return;
@@ -315,7 +331,6 @@ export function init(通) {
         S('#wp_frag').value = w.frag;
         通.stat(`✅ 已取所选${w.frag.length}字为片段`);
     });
-    /* 【项5】📍在片段光标处插织入点标记 */
     接(R(), '#wp_mark', 'click', () => {
         const ta = S('#wp_frag');
         const pos = ta.selectionStart ?? ta.value.length;
@@ -324,10 +339,42 @@ export function init(通) {
         try { ta.setSelectionRange(pos + 1, pos + 1); } catch (e) {}
         通.stat('📍 已插入织入点标记 ‸(生成时新内容将拼接在此处; 写回/入库内容不含标记)');
     });
+    /* 【v3.4b·B】掩码档位存档 */
+    接(R(), '#wp_gen', 'change', (ev) => {
+        通.wp().genMode = ev.target.value;
+        save();
+        通.stat(`掩码档位: ${{ 'masked-soft': '掩码soft', 'masked-hard': '掩码hard', 'plain': '明文' }[ev.target.value] || ev.target.value}`);
+    });
     /* 【项1】素材增强开关 */
     接(R(), '#wp_useassets', 'change', (ev) => {
         通.wp().useAssets = ev.target.checked;
         save(); renderAssets();
+    });
+    /* 【v3.4b·A】B表开关 / 自加词管理 */
+    接(R(), '#wp_btg', 'click', () => {
+        if (!通.mask2) { 通.stat('❌ mask2 未加载, B表不可用'); return; }
+        通.mask2.bSet(!通.mask2.bOn());
+        renderB();
+        通.stat(`🅱 B表掩码已${通.mask2.bOn() ? '开启(身体部位词叠加)' : '关闭(仅A表)'}`);
+    });
+    接(R(), '#wp_wmgb', 'click', () => {
+        const box = S('#wp_words_box');
+        const open = box.style.display !== 'none';
+        box.style.display = open ? 'none' : '';
+        if (!open) { renderWList(); renderB(); }
+    });
+    接(R(), '#wp_wadd', 'click', () => {
+        if (!通.mask2) { 通.stat('❌ mask2 未加载'); return; }
+        const wv = (S('#wp_wadd_w').value || '').trim();
+        const nv = (S('#wp_wadd_n').value || '').trim();
+        if (!wv) { 通.stat('❌ 先输入新词'); return; }
+        try {
+            const e = 通.mask2.addWayWord(wv, 通.mask2.nextWayCode(), 'B', nv);
+            S('#wp_wadd_w').value = '';
+            S('#wp_wadd_n').value = '';
+            renderWList(); renderB();
+            通.stat(`✅ 已添加「${e.w}」→ 代号 ${e.c}(织入掩码立即生效)`);
+        } catch (e2) { 通.stat('❌ 添加失败: ' + e2.message); }
     });
     /* 【项7】历史面板 + 撤销写回 */
     接(R(), '#wp_histbtn', 'click', () => {
@@ -337,7 +384,7 @@ export function init(通) {
         if (!open) renderHistory();
     });
     接(R(), '#wp_undo', 'click', () => 通.发布('撤销写回请求', {}));
-    /* 【体验】清空累加的错误行 */
+    /* 【体验】清错 */
     接(R(), '#wp_errclear', 'click', () => {
         const line = S('#wp_errline');
         if (line) line.textContent = '';
@@ -354,5 +401,6 @@ export function init(通) {
     通.注册渲染('rules', () => { renderRules(); renderRuleLine(); });
     通.注册渲染('assets', renderAssets);
     通.注册渲染('history', renderHistory);
+    通.注册渲染('bmask', () => { renderB(); });
     通.全部刷新();
 }
