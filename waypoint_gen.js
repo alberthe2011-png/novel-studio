@@ -1,17 +1,17 @@
-/* W·路标织入 — 子程序·生成引擎 v3.4
+/* W·路标织入 — 子程序·生成引擎 v3.4a
  * 职责: 织入生成(纯新增正文+程序三段拼接·掩码多表·三档输入范围·路标验收补写) / 写回 / 撤销 / 历史 / 导出
- * 【v3.4】P0: nodeHit改走通道(原裸引用必抛ReferenceError) / 项5: ‸织入点标记 /
- *          项8: scope三档生效+字数钳制+预算行 / 项1: 工程素材增强(经bus零改动取数) /
- *          项7: 生成/写回历史栈+撤销写回 / 体验: llm:progress流式进度 /
- *          接线图功能域摘除(P2再回, PB槽位保留以锁死掩码数组索引)
+ * 【v3.4a 修复】"点织入无反应": 通.L 已固定为函数形态, gen 内 L() 拿到的是函数而非 lib 对象,
+ *          L().splitForWeave 必抛 TypeError 且落在 try 外(async 静默)。
+ *          → 改为静态 import splitForWeave 直用; 织入按钮加 .catch 兜底(错误上屏+按钮复位)。
+ * 其余同 v3.4: P0 nodeHit走通道 / 项5 ‸织入点 / 项8 scope三档+钳制+预算行 /
+ *          项1 素材增强 / 项7 历史栈+撤销 / progress订阅 / 接线图域摘除(PB槽位锁索引)
  */
 import { project, save, llm, isRefusalLike, download, bus } from './core.js';
 import { maskText, unmaskText, LEGEND } from './mask.js';
-import { 接, errMsg, WEAVE_MARK, WORDS_CAP, FULL_CAP, INPUT_WARN, ASSETS_CAP, HISTORY_MAX } from './waypoint_lib.js';
+import { 接, errMsg, WEAVE_MARK, WORDS_CAP, FULL_CAP, INPUT_WARN, ASSETS_CAP, HISTORY_MAX, splitForWeave } from './waypoint_lib.js';
 
 export function init(通) {
     const $ = s => 通.root().querySelector(s);
-    const L = () => 通.L;
     let running = false;
 
     /* 守卫式读取: 元素缺失时给默认值, 不再静默崩溃 */
@@ -90,7 +90,8 @@ export function init(通) {
         const frag = rawFrag.split(WEAVE_MARK).join('');
         const p = weavePosIn(frag, rawFrag);
         const anch = Math.max(0, Number(读('#wp_anch', 300)) || 300);
-        const sw = L().splitForWeave(frag, p, anch);
+        /* 【v3.4a】直用 lib 的 splitForWeave(原 L().splitForWeave 在通.L 固定为函数后必炸) */
+        const sw = splitForWeave(frag, p, anch);
         if (w.fs < 0 || (w.src || '').slice(w.fs, w.fe) !== frag) {
             const pos = src.indexOf(frag);
             if (pos >= 0) { w.fs = pos; w.fe = pos + frag.length; } else { w.fs = -1; w.fe = -1; }
@@ -246,7 +247,15 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
 
     /* ---- 绑定(统一走 lib 接, 自动进对账登记) ---- */
     const R = () => 通.root();
-    接(R(), '#wp_go', 'click', () => wpGenerate());
+    /* 【v3.4a】织入按钮加兜底: 未捕获异常上屏+按钮复位, 杜绝静默无反应 */
+    接(R(), '#wp_go', 'click', () => {
+        wpGenerate().catch(e => {
+            const b = $('#wp_go');
+            if (b) b.disabled = false;
+            running = false;
+            通.stat('❌ 织入失败: ' + errMsg(e));
+        });
+    });
     接(R(), '#wp_back', 'click', () => writeBack());
     接(R(), '#wp_copy', 'click', async () => {
         const ok = await 通.copyText($('#wp_out').value);
@@ -260,6 +269,6 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
     });
     /* 【项7】撤销写回(ui按钮 → 通道请求 → gen执行) */
     通.订阅('撤销写回请求', () => { try { undoBack(); } catch (e) { 通.stat('❌ 撤销失败: ' + errMsg(e)); } });
-    /* 【体验层】流式进度: 独立通道生成时状态行实时走字(其他织入模块早有, W 独缺) */
+    /* 【体验层】流式进度: 独立通道生成时状态行实时走字 */
     bus.on('llm:progress', (d) => { if (running) 通.stat(d.text); });
 }
