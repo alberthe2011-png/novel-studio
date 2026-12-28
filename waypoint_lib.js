@@ -1,4 +1,4 @@
-/* W·路标织入 — 共享库 v2（数据层 + 纯工具） 所有共享名字只声明一次 */
+/* W·路标织入 — 共享库 v3.4(数据层 + 纯工具 + 接线对账) 所有共享名字只声明一次 */
 import { ext, project, save, bus } from './core.js';
 
 export const TYPES = ['事件', '契机', '转折', '口味', '事后', '定位'];
@@ -44,16 +44,48 @@ export function 恢复默认规律() {
     save();
 }
 
+/* ================= v3.4 新增常量 ================= */
+export const HISTORY_MAX = 10;    /* 【项7】历史/撤销栈上限 */
+export const FULL_CAP = 8000;     /* 【项8】scope=full 输入截断上限 */
+export const WEAVE_MARK = '‸';    /* 【项5】织入点标记符(U+2038) */
+export const WORDS_CAP = 6000;    /* 【项8】目标字数上限 */
+export const INPUT_WARN = 12000;  /* 【项8】输入预算警告阈值 */
+export const ASSETS_CAP = 2000;   /* 【项1】素材块总字数上限 */
+
+/* ================= v3.4 接线对账(架构层·本次事故疫苗) ================= */
+/* 接() 每绑定一处自动登记; 装载链尾用 对账() diff 出"html声明了但没人绑"的缺口。
+ * 实现用 querySelectorAll: 同一选择器命中多个元素(如 radio 组)时全部绑定 */
+const HANDLED = new Set();
+export function 接(root, sel, ev, fn) {
+    HANDLED.add(sel);
+    try { const els = root ? root.querySelectorAll(sel) : []; els.forEach(el => el.addEventListener(ev, fn)); }
+    catch (e) { console.error('[WP]', sel, e); }
+}
+export const ALL_IDS = [
+    '#wp_ruletg', '#wp_rdef', '#wp_rexp', '#wp_rimp',
+    '#wp_file', '#wp_pastebtn', '#wp_s1', '#wp_grab', '#wp_takesel', '#wp_mark',
+    '#wp_atom_q', '#wp_addevb',
+    '[data-wpadd="契机"]', '[data-wpadd="转折"]', '[data-wpadd="口味"]', '[data-wpadd="事后"]', '[data-wpadd="定位"]',
+    '#wp_mgr', 'input[name="wp_ord"]', '#wp_useassets',
+    '#wp_go', '#wp_clear', '#wp_chn', '#wp_back', '#wp_undo', '#wp_histbtn',
+    '#wp_copy', '#wp_dlout', '#wp_dlsrc', '#wp_errclear'
+];
+export function 对账(list) { return (list || ALL_IDS).filter(s => !HANDLED.has(s)); }
+export function errMsg(e) { return String((e && e.message) || e); }
+
 export function wp() {
     const p = project();
     const w = p.artifacts.waypoint ??= {
         src: '', kw: '', pre: 600, post: 200, hits: [], curHit: -1,
         frag: '', fs: -1, fe: -1, origFrag: '',
         nodes: [], orderMode: 'free',
-        preview: '', prevHist: [], prevIdx: 0, prevOpen: false,
-        scope: 'ctx', result: ''
+        scope: 'ctx', result: '',
+        useAssets: true,   /* 【项1】工程素材增强开关 */
+        history: []        /* 【项7】生成/写回历史栈 */
     };
-    w.nodes ??= []; w.hits ??= []; w.prevHist ??= [];
+    w.nodes ??= []; w.hits ??= [];
+    w.history ??= [];        /* 旧工程数据兼容 */
+    w.useAssets ??= true;
     return w;
 }
 
@@ -95,13 +127,11 @@ export async function copyText(text) {
 export function maskCfg() { const p = project(); p.mask ??= { level: 'soft', customWords: [] }; return p.mask; }
 export function poolAtoms() { let o = []; bus.emit('lexicon:pool', { set: v => { o = v || []; } }); return o; }
 
-let _running = false;
-export function lock(v) { _running = !!v; }
-export function isLocked() { return _running; }
 export function stat(rootEl, msg) { const el = rootEl && rootEl.querySelector('#wp_stat'); if (el) el.textContent = msg; }
 export function updateSrcLen(rootEl) {
     const el = rootEl && rootEl.querySelector('#wp_srclen');
-    if (el) el.textContent = '源文本: ' + ((rootEl && rootEl.querySelector('#wp_src').value) || '').length + '字';
+    const srcEl = rootEl && rootEl.querySelector('#wp_src');
+    if (el) el.textContent = '源文本: ' + ((srcEl && srcEl.value) || '').length + '字';
 }
 
 /* 三段式拆分(修a): 前段/后段原文本地保留, 上下文窗口发LLM */
@@ -122,4 +152,15 @@ export const WP_CSS = `
 .wp-chip.on{background:#7c3aed;border-color:#7c3aed;color:#fff}
 .wp-sec{border:1px solid var(--SmartThemeBorderColor,#666);border-radius:8px;padding:6px 8px;margin:8px 0}
 .wp-sec b.cat{font-size:12px;cursor:pointer}
-.wp-fold{max-height:150px;overflow:auto}`;
+.wp-fold{max-height:220px;overflow:auto}
+/* 【v3.4 体验层】六类色标 */
+.wp-c-事件{border-color:#7c3aed}
+.wp-c-契机{border-color:#2e8b57}
+.wp-c-转折{border-color:#c8a24a}
+.wp-c-口味{border-color:#4a90d9}
+.wp-c-事后{border-color:#b06f2e}
+.wp-c-定位{border-color:#9463bd}
+/* 【v3.4】预算行与历史 */
+#wp_budget{font-size:11px;opacity:.85}
+.wp-hrow{display:flex;gap:6px;align-items:center;border-bottom:1px dashed var(--SmartThemeBorderColor,#444);padding:2px 0;cursor:pointer;font-size:12px}
+.wp-hrow:hover{color:#c4b5fd}`;
