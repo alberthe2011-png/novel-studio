@@ -1,11 +1,6 @@
-/* W·路标织入 — 共享库（数据层 + 纯工具）
- * 所有共享名字在本文件只声明一次; 主程序与子程序经 import / 通道使用
- * 无任何顶层可执行副作用
- * 新增: splitForWeave 三段式拆分(修a·纯新增正文+本地拼接的数据基础)
- */
+/* W·路标织入 — 共享库 v2（数据层 + 纯工具） 所有共享名字只声明一次 */
 import { ext, project, save, bus } from './core.js';
 
-/* ---- 词池简码 ---- */
 export const TYPES = ['事件', '契机', '转折', '口味', '事后', '定位'];
 export const CONTACT_UNITS = ['跌坐·臀压裆', '跪趴·裆磨臀', '叠睡·腿乳压臂', '挤车·臀贴裆', '搀扶·掌托臀', '拉链·指背蹭脊', '按摩·掌根入缝', '洗浴·手滑侧腰', '抱起·胸沉臂弯', '脚踝·丝袜蹭腿', '喂食·指腹擦唇', '递物·指尖相叠'];
 export const PRESETS = {
@@ -26,7 +21,6 @@ export function catWords(cat) {
     return cat === '事件' ? [...CONTACT_UNITS, ...cus] : [...PRESETS[cat], ...cus];
 }
 
-/* ---- 规律库（默认五组·全部可改） ---- */
 export const RULE_KEYS = ['结构', '男主视角', '女主书写', '循环剂量', '不可明说'];
 export const DEFAULT_RULES = {
     '结构': { on: true, tx: '· 铺垫与合理性解释压缩至最少(不超过两成篇幅), 篇幅大头给接触主体\n· 接触客观上短暂, 主观上绵长: 客观两秒, 描写写足\n· 双通道叠写: 男主的触觉感受 + 女主的视觉泄露, 同时在场' },
@@ -50,20 +44,19 @@ export function 恢复默认规律() {
     save();
 }
 
-/* ---- 工程数据 ---- */
 export function wp() {
     const p = project();
     const w = p.artifacts.waypoint ??= {
         src: '', kw: '', pre: 600, post: 200, hits: [], curHit: -1,
         frag: '', fs: -1, fe: -1, origFrag: '',
-        nodes: [], orderMode: 'free', wantPrev: false, preview: '',
+        nodes: [], orderMode: 'free',
+        preview: '', prevHist: [], prevIdx: 0, prevOpen: false,
         scope: 'ctx', result: ''
     };
-    w.nodes ??= []; w.hits ??= [];
+    w.nodes ??= []; w.hits ??= []; w.prevHist ??= [];
     return w;
 }
 
-/* ---- 工具 ---- */
 export const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 export const escAttr = x => String(x ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 export const enc = (cat, text) => encodeURIComponent(cat + '\u0001' + text);
@@ -102,7 +95,6 @@ export async function copyText(text) {
 export function maskCfg() { const p = project(); p.mask ??= { level: 'soft', customWords: [] }; return p.mask; }
 export function poolAtoms() { let o = []; bus.emit('lexicon:pool', { set: v => { o = v || []; } }); return o; }
 
-/* 运行锁 + 状态显示 */
 let _running = false;
 export function lock(v) { _running = !!v; }
 export function isLocked() { return _running; }
@@ -112,20 +104,19 @@ export function updateSrcLen(rootEl) {
     if (el) el.textContent = '源文本: ' + ((rootEl && rootEl.querySelector('#wp_src').value) || '').length + '字';
 }
 
-/* ---- 三段式拆分(修a): 按织入点切 前段/后段(本地保留) + 上下文窗口(发LLM) ---- */
+/* 三段式拆分(修a): 前段/后段原文本地保留, 上下文窗口发LLM */
 export function splitForWeave(frag, p, win) {
     const s = String(frag || '');
     const pos = Math.max(0, Math.min(s.length, Number(p) || 0));
     const wd = Math.max(60, Number(win) || 300);
     return {
-        pre: s.slice(0, pos),                            /* 本地保留, 逐字不动 */
-        post: s.slice(pos),                              /* 本地保留, 逐字不动 */
-        ctx: s.slice(Math.max(0, pos - wd), Math.min(s.length, pos + wd)), /* 上下文窗口(发LLM参考) */
+        pre: s.slice(0, pos),
+        post: s.slice(pos),
+        ctx: s.slice(Math.max(0, pos - wd), Math.min(s.length, pos + wd)),
         pos
     };
 }
 
-/* ---- 界面样式 ---- */
 export const WP_CSS = `
 .wp-chip{display:inline-block;border:1px solid var(--SmartThemeBorderColor,#666);border-radius:12px;padding:2px 10px;margin:2px;cursor:pointer;font-size:12px;user-select:none}
 .wp-chip.on{background:#7c3aed;border-color:#7c3aed;color:#fff}
