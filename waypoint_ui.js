@@ -1,25 +1,25 @@
-/* W·路标织入 — 子程序·界面渲染 v3.6c
- * 【v3.6c·接线指令】init时在🧭按钮下方动态插入"接线指令"框(骨架文件零改动):
- *          默认三行高/浏览器原生右下角拖拽可调/留空不生效; change存入 w.planReq(随工程持久)
- * 其余同 v3.6b: 六类统一折叠 / 全局搜索自动展开 / ➕存入并自动选中 / ⭐存档 /
- *          角色包+角色下拉+状态卡联动 / 方案盒 / B表 / 历史+撤销
+/* W·路标织入 — 子程序·界面渲染 v3.7
+ * 【v3.7·三工作区】双切换条(面板顶部+方案栏目内, 联动) / 切换守卫(生成中拦截) /
+ *          切槽回填渲染器(fields) / src·frag输入防抖写槽 / anch·words·mode随槽 /
+ *          useAssets·assetChar 走 wg 全局访问器(跨槽一致)
+ * 其余同 v3.6c: 六类统一折叠 / ➕存入并自动选中 / ⭐存档 / 角色包+下拉 / 方案盒 / B表 / 历史+撤销
  */
 import { save, bus, downloadJSON, safeJSON, project, readSmart } from './core.js';
-import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks } from './waypoint_lib.js';
+import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks, wg, RUN, wpMeta } from './waypoint_lib.js';
 
 export function init(通) {
     const S = s => 通.root().querySelector(s);
     let mgrMode = false;
     const catOpen = {};
     let assetBoxBuilt = false;
+    let srcTimer = null, fragTimer = null;
 
     /* ================= 角色数据 ================= */
     function getChars() { let o = []; bus.emit('characters:list', { set: v => { o = v || []; } }); return o; }
     function pickChar(w) {
         const chars = getChars();
-        return chars.find(c => c.name === w.assetChar) || chars[0] || null;
+        return chars.find(c => c.name === wg('assetChar')) || chars[0] || null;
     }
-    /* 角色包组装: 语感库>性格>说话风格>关系>台词>外貌, 总截600字 */
     function charPackText(role, cap = 600) {
         if (!role) return '';
         const segs = [];
@@ -48,6 +48,60 @@ export function init(通) {
         if (!role) return '';
         const s = role.状态卡 || {};
         return `${role.name || ''}｜关系阶段:${s.阶段 ?? 0}｜温度:${s.温度 ?? 0}｜衣着状态:${s.衣着状态 || '基准'}｜已用玩法:${(s.已用玩法 || []).join('、') || '无'}`;
+    }
+
+    /* ================= v3.7 三工作区切换条 ================= */
+    function insertWsBars() {
+        const rootEl = R();
+        if (!rootEl.querySelector('#wp_wsbar_top')) {
+            const firstSec = rootEl.querySelector('.wp-sec');
+            const d = document.createElement('div');
+            d.id = 'wp_wsbar_top'; d.className = 'ne-buttons'; d.style.margin = '4px 0';
+            if (firstSec) firstSec.insertAdjacentElement('beforebegin', d);
+            else rootEl.insertAdjacentHTML('afterbegin', '<div id="wp_wsbar_top" class="ne-buttons"></div>');
+        }
+        if (!rootEl.querySelector('#wp_wsbar_plan')) {
+            const pb = rootEl.querySelector('#wp_planbox');
+            if (pb) {
+                const d = document.createElement('div');
+                d.id = 'wp_wsbar_plan'; d.className = 'ne-buttons'; d.style.margin = '4px 0';
+                pb.insertAdjacentElement('beforebegin', d);
+            }
+        }
+    }
+    function renderWsBar() {
+        const meta = wpMeta();
+        const html = meta.slots.map((s, i) => {
+            const cur = i === meta.cur;
+            const used = ((s.history || []).length || (s.result || '').length) ? '●' : '○';
+            const nm = s.name || ('工作区' + (i + 1));
+            return `<button class="menu_button" data-wsw="${i}" style="flex:0 0 auto;white-space:nowrap;${cur ? 'background:#7c3aed;border-color:#7c3aed;color:#fff' : ''}">${i + 1} ${esc(nm)} ${used}</button>`;
+        }).join('') + `<button class="menu_button" data-wsren="1" style="flex:0 0 auto;white-space:nowrap" title="重命名当前工作区">✏ 重命名</button>`;
+        ['wp_wsbar_top', 'wp_wsbar_plan'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = html;
+        });
+        R().querySelectorAll('[data-wsw]').forEach(b => b.addEventListener('click', () => switchWs(Number(b.dataset.wsw))));
+        R().querySelectorAll('[data-wsren]').forEach(b => b.addEventListener('click', () => renameWs()));
+    }
+    function switchWs(i) {
+        if (RUN.busy) { 通.stat('⏳ 生成运行中, 请等待完成后再切换工作区'); return; }
+        const meta = wpMeta();
+        if (i === meta.cur) return;
+        clearTimeout(srcTimer); clearTimeout(fragTimer);   /* 防旧防抖写入新槽 */
+        meta.cur = i;
+        save();
+        通.全部刷新();
+        通.stat(`🔀 已切换到「${meta.slots[i].name || ('工作区' + (i + 1))}」(词池/规律/素材互通)`);
+    }
+    function renameWs() {
+        const meta = wpMeta();
+        const s = meta.slots[meta.cur];
+        const n = prompt('重命名当前工作区:', s.name || ('工作区' + (meta.cur + 1)));
+        if (n === null) return;
+        s.name = (n || '').trim() || ('工作区' + (meta.cur + 1));
+        save(); renderWsBar();
+        通.stat(`✏ 已重命名为「${s.name}」`);
     }
 
     /* ================= ② 六类统一渲染 ================= */
@@ -138,10 +192,9 @@ export function init(通) {
         else w.nodes.push({ type: cat, text });
         save();
         renderPools(); renderNodes();
-        if (w.useAssets !== false) renderAssets();
+        if (wg('useAssets') !== false) renderAssets();
     }
 
-    /* 【E】⭐ 单个存档 */
     function starNode(i) {
         const w = 通.wp();
         const n = w.nodes[i];
@@ -233,7 +286,7 @@ export function init(通) {
         const el = S('#wp_assets_line');
         if (!el) return;
         const w = 通.wp();
-        if (w.useAssets === false) { el.textContent = '📎素材增强: 关(纯路标+上下文模式)'; return; }
+        if (wg('useAssets') === false) { el.textContent = '📎素材增强: 关(纯路标+上下文模式)'; return; }
         const A = assetBlocks(w.nodes || []);
         const cfg = w.assetCfg || {};
         const role = pickChar(w);
@@ -254,8 +307,9 @@ export function init(通) {
         const autoSpeech = charPackText(role);
         const autoState = roleStateText(role);
         const chars = getChars();
+        const curChar = wg('assetChar') || (chars[0] || {}).name || '';
         const charSelHtml = `<select data-achar class="text_pole" style="max-width:170px">${chars.length
-            ? chars.map(c => `<option value="${escAttr(c.name)}" ${(w.assetChar || (chars[0] || {}).name) === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')
+            ? chars.map(c => `<option value="${escAttr(c.name)}" ${curChar === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')
             : '<option>(无角色——先到C·角色导入)</option>'}</select>`;
         const defs = [
             ['style', '文风锚', A.style.text],
@@ -289,9 +343,9 @@ export function init(通) {
             renderAssets();
         }));
         box.querySelectorAll('[data-achar]').forEach(sel => sel.addEventListener('change', () => {
-            const w2 = 通.wp();
-            w2.assetChar = sel.value;
+            wg('assetChar', sel.value);
             const role = getChars().find(c => c.name === sel.value) || null;
+            const w2 = 通.wp();
             (w2.assetOv ??= {});
             w2.assetOv.speech = charPackText(role);
             w2.assetOv.state = roleStateText(role);
@@ -305,7 +359,7 @@ export function init(通) {
             const stT = box.querySelector('[data-astat="state"]');
             if (stT) stT.textContent = '已改(状态卡·所选角色)';
             renderAssets();
-            通.stat(`🎭 角色包/状态卡已切换为「${sel.value}」——下织入立即生效`);
+            通.stat(`🎭 角色包/状态卡已切换为「${sel.value}」——下织入立即生效(三工作区共用)`);
         }));
         box.querySelectorAll('[data-asel]').forEach(ch => ch.addEventListener('click', () => {
             const w2 = 通.wp();
@@ -364,8 +418,10 @@ export function init(通) {
     /* ---- 绑定 ---- */
     const R = () => 通.root();
 
-    /* 【v3.6c·接线指令】动态插入🧭按钮下方(骨架文件零改动):
-     * 默认三行高(rows=3), 浏览器原生右下角拖拽可调; change存入 w.planReq(随工程持久) */
+    /* 【v3.7】双切换条插入 + 初始渲染 */
+    insertWsBars();
+
+    /* 【v3.6c·接线指令】动态插入🧭按钮下方 */
     (function insertPlanReq() {
         const planBtn = S('#wp_plan');
         if (!planBtn || S('#wp_planreq')) return;
@@ -387,6 +443,21 @@ export function init(通) {
         });
     }
 
+    /* 【v3.7】输入防抖写槽(手编内容不再依赖载入按钮) */
+    接(R(), '#wp_src', 'input', () => {
+        clearTimeout(srcTimer);
+        srcTimer = setTimeout(() => { 通.wp().src = S('#wp_src').value; save(); 通.updateSrcLen(); }, 500);
+    });
+    接(R(), '#wp_frag', 'input', () => {
+        clearTimeout(fragTimer);
+        fragTimer = setTimeout(() => { 通.wp().frag = S('#wp_frag').value; save(); }, 500);
+    });
+    /* 【v3.7】参数随槽 */
+    [['#wp_anch', 'anch', 300], ['#wp_words', 'words', 800]].forEach(([sel, key, dft]) => {
+        接(R(), sel, 'change', (ev) => { 通.wp()[key] = Number(ev.target.value) || dft; save(); });
+    });
+    接(R(), '#wp_mode', 'change', (ev) => { 通.wp().mode = ev.target.value; save(); });
+
     接(R(), '#wp_atom_q', 'input', () => renderPools());
     ['事件', '契机', '转折', '口味', '事后', '定位'].forEach(cat => {
         const btnSel = cat === '事件' ? '#wp_addevb' : `[data-wpadd="${cat}"]`;
@@ -403,7 +474,7 @@ export function init(通) {
             if (inp) inp.value = '';
             catOpen[cat] = true;
             renderPools(); renderNodes();
-            if (w.useAssets !== false) renderAssets();
+            if (wg('useAssets') !== false) renderAssets();
             通.stat(`➕ 「${v}」已存入${cat}词池并选中——③总栏目可见, 跨工程可用`);
         });
     });
@@ -518,10 +589,10 @@ export function init(通) {
         save();
         通.stat(`掩码档位: ${{ 'masked-soft': '掩码soft', 'masked-hard': '掩码hard', 'plain': '明文' }[ev.target.value] || ev.target.value}`);
     });
-    /* 素材增强总开关 */
+    /* 素材增强总开关(全局·跨槽) */
     接(R(), '#wp_useassets', 'change', (ev) => {
-        通.wp().useAssets = ev.target.checked;
-        save(); renderAssets();
+        wg('useAssets', ev.target.checked);
+        renderAssets();
     });
     /* B表开关 / 自加词 */
     接(R(), '#wp_btg', 'click', () => {
@@ -618,7 +689,7 @@ export function init(通) {
         });
         save();
         const st = S('#wp_assetstat');
-        if (st) st.textContent = '✅ 素材配置已保存(角色包/状态卡基准=所选角色; 编辑框留空或与基准相同则恢复自动跟随)';
+        if (st) st.textContent = '✅ 素材配置已保存(角色包/状态卡基准=所选角色; 留空或与基准相同则恢复自动跟随)';
         renderAssets();
     });
     接(R(), '#wp_assetreset', 'click', () => {
@@ -659,5 +730,28 @@ export function init(通) {
     通.注册渲染('history', renderHistory);
     通.注册渲染('planhist', renderPlanHist);
     通.注册渲染('bmask', () => { renderB(); });
+    通.注册渲染('wsbar', renderWsBar);
+    /* 【v3.7】切槽回填渲染器: 把当前槽的全部字段刷回界面控件 */
+    通.注册渲染('fields', () => {
+        const w = 通.wp();
+        const set = (sel, v) => { const el = S(sel); if (el) el.value = v; };
+        set('#wp_src', w.src || '');
+        set('#wp_frag', w.frag || '');
+        set('#wp_kw', w.kw || '');
+        set('#wp_pre', w.pre || 600);
+        set('#wp_post', w.post || 200);
+        set('#wp_out', w.result || '');
+        set('#wp_scope', w.scope || 'ctx');
+        set('#wp_gen', w.genMode || 'masked-soft');
+        set('#wp_anch', w.anch || 300);
+        set('#wp_words', w.words || 800);
+        set('#wp_mode', w.mode || 'during');
+        set('#wp_plan_tx', w.plan || '');
+        const ordEl = S(`#wp_ord_${w.orderMode === 'forced' ? 'forced' : 'free'}`);
+        if (ordEl) ordEl.checked = true;
+        const uc = S('#wp_useassets');
+        if (uc) uc.checked = wg('useAssets') !== false;
+        通.updateSrcLen();
+    });
     通.全部刷新();
 }
