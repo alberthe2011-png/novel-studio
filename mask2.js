@@ -1,6 +1,7 @@
-/* mask2.js — B表·路标补充掩码（独立文件，mask.js 零改动）
+/* mask2.js — B表·路标补充掩码(独立文件，mask.js 零改动)
  * 职责: B表词表(预置19+自加·全局跨工程) / 开关 / 多表叠加应用(A表先行→B表补充)
  * 被 waypoint_gen 经通道(mask2)调用; 预留其他模块复用
+ * 【v3.4】addWayWord 补 WORDS_B 预置代号冲突校验(K1)
  */
 import { ext, save } from './core.js';
 import { maskText, dict } from './mask.js';
@@ -14,11 +15,11 @@ export const WORDS_B = [
     { w: '褪去', c: '[B17]' }, { w: '酥胸', c: '[B18]' }, { w: '丰臀', c: '[B19]' }
 ];
 
-/* ---- 开关（全局） ---- */
+/* ---- 开关(全局) ---- */
 export function bOn() { ext.wayMaskB ??= true; return !!ext.wayMaskB; }
 export function bSet(v) { ext.wayMaskB = !!v; save(); }
 
-/* ---- 自加词（全局·跨工程） [{w,c,t,note,ts}] ---- */
+/* ---- 自加词(全局·跨工程) [{w,c,t,note,ts}] ---- */
 export function wayWords() { ext.wayWords ??= []; return ext.wayWords; }
 
 function aCodes() {
@@ -38,6 +39,7 @@ export function addWayWord(w, c, t, note) {
     if (arr.some(x => x.w === w)) throw new Error('词已存在');
     if (arr.some(x => x.c === c)) throw new Error('代号已被自加词占用');
     if (aCodes().has(c)) throw new Error('代号与A表冲突');
+    if (WORDS_B.some(x => x.c === c)) throw new Error('代号与B表预置冲突'); /* 【v3.4 K1】 */
     const e = { w, c, t: t || 'B', note: note || '', ts: Date.now() };
     arr.push(e); save();
     return e;
