@@ -1,8 +1,7 @@
-/* W·路标织入 — 主程序（装载器 + 界面骨架）
+/* W·路标织入 — 主程序（装载器 + 界面骨架） v3.2
  * 逻辑全在子文件: waypoint_lib.js(共享库) / waypoint_ui.js(界面) / waypoint_gen.js(生成引擎) / mask2.js(B表掩码)
  * 主程序顶层只声明: id / title / MROOT / errMsg / escH / html / mount —— 无任何逻辑函数
- * mount 分段守卫: 每段接线独立保护, 出错显示在面板顶部错误行, 不再静默死亡
- * 通道(通)声明在 mount 作用域: 装载链所有回调共用同一对象, 不存在作用域逃逸
+ * 通道(通)声明在 mount 作用域, 装载链所有回调共用, 不存在作用域逃逸
  */
 import { ext, project, save, readSmart } from './core.js';
 
@@ -15,6 +14,7 @@ const escH = x => String(x ?? '').replace(/</g, '&lt;');
 
 export function html() {
     return `
+    <div class="ne-status" style="opacity:.7">W·路标织入 v3.2 —— 看到本行 = 当前运行的是修复版主程序</div>
     <div class="ne-status">做什么: 完形填空式织入——定位一段文本(独立读文件/粘贴/S1借入, 不碰主程序) → 点选3~5个路标(六类) → 生成。LLM只生成新增正文, 程序本地拼接原文(逐字保证); 全程掩码(A表+B表可开关); 生成后逐路标验收, 缺失自动补写; 结果可⤒写回源文本连续加工。被拦截时: 就地切B表/管理自加词→重试。</div>
 
     <div class="ns-row">
@@ -22,7 +22,7 @@ export function html() {
         <span id="wp_ruleline" style="font-size:12px;opacity:.85;align-self:center"></span>
     </div>
     <div id="wp_rulebox" style="display:none;border:1px solid var(--SmartThemeBorderColor,#555);border-radius:6px;padding:6px;margin:4px 0">
-        <div class="ne-status">规律=每次生成自动注入的写法规则。直接改文本、拨开关即调教写法; 全局生效(跨工程)。</div>
+        <div class="ne-status">规律=每次生成自动注入的写法规则。直接改文本、拨开关即调教写法; 全局生效(跨工程)。若显示异常, 点「↺ 恢复默认规律」一键修复。</div>
         <div id="wp_rules_box"></div>
         <div class="ne-buttons">
             <button id="wp_rdef" class="menu_button" style="flex:0 0 140px">↺ 恢复默认规律</button>
@@ -31,7 +31,7 @@ export function html() {
         </div>
         <div class="ns-row">
             <button id="wp_btg" class="menu_button" style="flex:0 0 170px">🅱 B表掩码: ✅</button>
-            <span id="wp_bline" style="font-size:11px;opacity:.85;align-self:center;flex:1"></span>
+            <span id="wp_bline" style="font-size:12px;opacity:.85;align-self:center;flex:1"></span>
         </div>
         <div class="ne-buttons">
             <button id="wp_wmgb" class="menu_button" style="flex:0 0 240px">📝 自加词管理(点开展开)</button>
@@ -109,7 +109,7 @@ export function html() {
         <b>④ 生成（被拦截时: 就地切B表 / 管理自加词 → 直接重试）</b>
         <div class="ns-row">
             <button id="wp_btg" class="menu_button" style="flex:0 0 170px">🅱 B表掩码: ✅</button>
-            <span id="wp_bline" style="font-size:11px;opacity:.85;align-self:center;flex:1"></span>
+            <span id="wp_bline" style="font-size:12px;opacity:.85;align-self:center;flex:1"></span>
         </div>
         <div class="ne-buttons">
             <button id="wp_wmgb" class="menu_button" style="flex:0 0 240px">📝 自加词管理(点开展开)</button>
@@ -262,14 +262,22 @@ export function mount(root) {
         通.MODE_LINE = L.MODE_LINE;
         document.head.insertAdjacentHTML('beforeend', `<style>${L.WP_CSS}</style>`);
         const w = L.wp();
+        /* 记d: 回填改为逐字段守卫——缺哪个元素, 错误行直接写明名字 */
         try {
-            S('#wp_src').value = w.src || '';
-            S('#wp_frag').value = w.frag || '';
-            S('#wp_kw').value = w.kw || '';
-            S('#wp_pre').value = w.pre || 600;
-            S('#wp_post').value = w.post || 200;
-            S('#wp_out').value = w.result || '';
-            S('#wp_scope').value = w.scope || 'ctx';
+            const F = [
+                ['#wp_src', w.src || ''],
+                ['#wp_frag', w.frag || ''],
+                ['#wp_kw', w.kw || ''],
+                ['#wp_pre', String(w.pre ?? 600)],
+                ['#wp_post', String(w.post ?? 200)],
+                ['#wp_out', w.result || ''],
+                ['#wp_scope', w.scope || 'ctx']
+            ];
+            F.forEach(([sel, val]) => {
+                const el = S(sel);
+                if (!el) throw new Error(sel + ' 元素不存在——界面骨架与代码版本不一致');
+                el.value = val;
+            });
             const ordEl = S(`#wp_ord_${w.orderMode === 'forced' ? 'forced' : 'free'}`);
             if (ordEl) ordEl.checked = true;
         } catch (e) { 报错('回填失败: ' + errMsg(e)); }
