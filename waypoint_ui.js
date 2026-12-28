@@ -1,7 +1,8 @@
-/* W·路标织入 — 子程序·界面渲染 v3.5
- * 【v3.5·E】renderNodes 行内⭐存档 + #wp_starall 全部存档
- * 【v3.5·D】方案盒: #wp_plan_tx 编辑 / 保存 / 按此出正文(发请求) / 方案历史(回看)
- * 【v3.5·F】素材详情面板: 四类勾选/编辑/保存/清覆盖/重载 + 原子chips点选
+/* W·路标织入 — 子程序·界面渲染 v3.6
+ * 【v3.6·②重构】六类统一: 点标题展开/收起(默认全折叠) / chips分组(事件=原子+接触单元+自填, 其余=预置+自填)
+ *          点击选中→③总栏目, 再点取消 / 顶部全局搜索(命中类自动展开) / 描述+➕=存入系统词池(跨工程)并自动选中
+ *          renderAtomChips 并入 renderPools(单一实现)
+ * 其余同 v3.5: ⭐存档 / 方案盒 / 素材面板 / B表 / 历史+撤销 / 素材状态
  */
 import { save, bus, downloadJSON, safeJSON, project, readSmart } from './core.js';
 import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks } from './waypoint_lib.js';
@@ -9,24 +10,10 @@ import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks } from './waypoint
 export function init(通) {
     const S = s => 通.root().querySelector(s);
     let mgrMode = false;
-    const fold = {};
+    const catOpen = {};   /* 类级展开状态(默认全收起; 搜索命中时强制展开) */
     let assetBoxBuilt = false;
 
-    function renderAtomChips() {
-        const box = S('#wp_atoms');
-        if (!box) return;
-        const qEl = S('#wp_atom_q');
-        const q = qEl ? qEl.value.trim().toLowerCase() : '';
-        const w = 通.wp();
-        const atoms = 通.poolAtoms().filter(a => !q || String(a.name || '').toLowerCase().includes(q));
-        box.innerHTML = atoms.map(a => {
-            const nm = a.name || '?';
-            const sel = w.nodes.some(n => n.type === '事件' && n.text === nm);
-            return `<span class="wp-chip${sel ? ' on' : ''} wp-c-事件" data-wpa="${escAttr(nm)}">${esc(nm)}·${a.intensity || '?'}</span>`;
-        }).join('') || '<span style="opacity:.6">(联合池无原子——B面板导入 / P面板锻造后自动出现)</span>';
-        box.querySelectorAll('[data-wpa]').forEach(ch => ch.addEventListener('click', () => toggleNode('事件', ch.dataset.wpa)));
-    }
-
+    /* ================= ② 六类统一渲染 ================= */
     function renderPools() {
         const P = 通.pools();
         const w = 通.wp();
@@ -36,6 +23,14 @@ export function init(通) {
         通.TYPES.forEach(cat => {
             const box = S('#wp_ch_' + cat);
             if (!box) return;
+            /* 分组构建: 事件类多一个"原子"组(来自联合池); "组名:词"自加词按组名再分 */
+            const groups = [];
+            if (cat === '事件') {
+                const atoms = 通.poolAtoms()
+                    .filter(a => !q || String(a.name || '').toLowerCase().includes(q))
+                    .map(a => ({ full: a.name || '?', t: a.name || '?', atom: true, intensity: a.intensity || '?' }));
+                if (atoms.length) groups.push({ g: '原子', items: atoms });
+            }
             const words = 通.catWords(cat).filter(word => !q || word.toLowerCase().includes(q));
             const gm = {}; const order = [];
             words.forEach(word => {
@@ -45,22 +40,38 @@ export function init(通) {
                 if (isCustom && word.indexOf(':') > 0) {
                     g = word.slice(0, word.indexOf(':'));
                     t = word.slice(word.indexOf(':') + 1);
+                } else if (isCustom && cat === '事件') {
+                    g = '自填';
+                } else if (isCustom) {
+                    g = '自填';
                 }
                 if (!gm[g]) { gm[g] = []; order.push(g); }
                 gm[g].push({ full: word, t });
             });
-            box.innerHTML = order.map(g => {
-                const hide = fold[cat + '|' + g] ? ' style="display:none"' : '';
-                const items = gm[g].map(x => {
-                    const sel = w.nodes.some(n => n.type === cat && n.text === x.full);
-                    const isCustom = (P[cat] || []).includes(x.full);
-                    const del = (mgrMode && isCustom)
-                        ? `<button class="menu_button" data-wpdel="${escAttr(enc(cat, x.full))}" style="flex:0 0 30px;padding:0 4px">✕</button>`
-                        : '';
-                    return `<span class="wp-chip${sel ? ' on' : ''} wp-c-${cat}" data-wpc="${escAttr(enc(cat, x.full))}">${esc(x.t)}</span>${del}`;
-                }).join('');
-                return `<div style="margin:2px 0"><b style="font-size:11px;opacity:.75">${esc(g)}</b><div class="wp-fold"${hide}>${items}</div></div>`;
-            }).join('') || '<span style="opacity:.6">(空)</span>';
+            order.forEach(g => groups.push({ g, items: gm[g] }));
+            /* 搜索命中为空 → 该类折叠隐藏 */
+            if (q && !groups.length) {
+                box.style.display = 'none';
+                box.innerHTML = '';
+                setArrow(cat, false);
+                return;
+            }
+            const hits = groups.map(grp => grp.items.map(x => {
+                const sel = w.nodes.some(n => n.type === cat && n.text === x.full);
+                const isCustom = (P[cat] || []).includes(x.full);
+                const del = (mgrMode && isCustom)
+                    ? `<button class="menu_button" data-wpdel="${escAttr(enc(cat, x.full))}" style="flex:0 0 30px;padding:0 4px">✕</button>`
+                    : '';
+                const tip = x.atom ? `·${escAttr(x.intensity)}` : '';
+                return `<span class="wp-chip${sel ? ' on' : ''} wp-c-${cat}" data-wpc="${escAttr(enc(cat, x.full))}">${esc(x.t)}${tip}</span>${del}`;
+            }).join(''));
+            box.innerHTML = groups.map((grp, gi) =>
+                `<div style="margin:2px 0"><b style="font-size:11px;opacity:.75">${esc(grp.g)}</b><div class="wp-fold">${hits[gi]}</div></div>`
+            ).join('') || '<span style="opacity:.6">(空)</span>';
+            /* 展开/收起: 搜索时命中即展开, 否则按手动状态 */
+            const isOpen = q ? true : !!catOpen[cat];
+            box.style.display = isOpen ? '' : 'none';
+            setArrow(cat, isOpen);
             box.querySelectorAll('[data-wpc]').forEach(ch => ch.addEventListener('click', () => {
                 const { cat: c2, text } = dec(ch.dataset.wpc);
                 toggleNode(c2, text);
@@ -73,16 +84,20 @@ export function init(通) {
                 save(); renderPools(); renderNodes();
             }));
         });
+        /* 标题点击 = 展开/收起(只绑一次) */
         通.TYPES.forEach(cat => {
             const head = S('#wp_hd_' + cat);
             if (!head || head.dataset.bound) return;
             head.dataset.bound = '1';
             head.addEventListener('click', () => {
-                const box = S('#wp_ch_' + cat);
-                if (!box) return;
-                box.style.display = box.style.display === 'none' ? '' : 'none';
+                catOpen[cat] = !catOpen[cat];
+                renderPools();
             });
         });
+    }
+    function setArrow(cat, open) {
+        const head = S('#wp_hd_' + cat);
+        if (head) head.textContent = head.textContent.replace(/^[▾▸]/, open ? '▾' : '▸');
     }
 
     function toggleNode(cat, text) {
@@ -91,11 +106,11 @@ export function init(通) {
         if (i >= 0) w.nodes.splice(i, 1);
         else w.nodes.push({ type: cat, text });
         save();
-        renderPools(); renderAtomChips(); renderNodes();
+        renderPools(); renderNodes();
         if (w.useAssets !== false) renderAssets();
     }
 
-    /* 【v3.5·E】⭐ 单个存档: 已选路标 → 对应类自定义词池(跨工程) */
+    /* 【E】⭐ 单个存档: 已选路标 → 对应类自定义词池(跨工程) */
     function starNode(i) {
         const w = 通.wp();
         const n = w.nodes[i];
@@ -124,7 +139,7 @@ export function init(通) {
             if (b.dataset.wpn === 'del') w.nodes.splice(i, 1);
             if (b.dataset.wpn === 'up' && i > 0) { const t = w.nodes[i - 1]; w.nodes[i - 1] = w.nodes[i]; w.nodes[i] = t; }
             if (b.dataset.wpn === 'dn' && i < w.nodes.length - 1) { const t = w.nodes[i + 1]; w.nodes[i + 1] = w.nodes[i]; w.nodes[i] = t; }
-            save(); renderNodes(); renderPools(); renderAtomChips();
+            save(); renderNodes(); renderPools();
         }));
         updateHints();
     }
@@ -159,7 +174,7 @@ export function init(通) {
         box.querySelectorAll('[data-wprt]').forEach(ta => ta.addEventListener('change', () => { 通.rules()[ta.dataset.wprt].tx = ta.value; save(); }));
     }
 
-    /* 【v3.4b·A】B表 */
+    /* 【B】B表 */
     function renderB() {
         const btn = S('#wp_btg');
         if (btn) btn.textContent = 通.mask2 ? `🅱 B表掩码: ${通.mask2.bOn() ? '✅' : '⬜'}` : '🅱 B表掩码: 不可用';
@@ -182,7 +197,7 @@ export function init(通) {
         }));
     }
 
-    /* 【项1/3.5·F】素材状态行(一行摘要) */
+    /* 【F】素材状态行 */
     function renderAssets() {
         const el = S('#wp_assets_line');
         if (!el) return;
@@ -190,12 +205,11 @@ export function init(通) {
         if (w.useAssets === false) { el.textContent = '📎素材增强: 关(纯路标+上下文模式)'; return; }
         const A = assetBlocks(w.nodes || []);
         const cfg = w.assetCfg || {};
-        const hasStyle = !!A.style.text, hasSpeech = !!A.speech.text, hasState = !!A.state.text;
         const onN = ['style', 'speech', 'state', 'atoms'].filter(k => cfg[k] !== false).length;
-        el.textContent = `📎素材增强: 开｜启用${onN}/4类｜文风${hasStyle ? '✓' : '✗'} 语感${hasSpeech ? '✓' : '✗'} 状态${hasState ? '✓' : '✗'} 原子${A.atoms.names.length}个｜✏可查看/编辑`;
+        el.textContent = `📎素材增强: 开｜启用${onN}/4类｜文风${A.style.text ? '✓' : '✗'} 语感${A.speech.text ? '✓' : '✗'} 状态${A.state.text ? '✓' : '✗'} 原子${A.atoms.names.length}个｜✏可查看/编辑`;
     }
 
-    /* 【v3.5·F】素材详情面板 */
+    /* 【F】素材详情面板 */
     function buildAssetRows() {
         const box = S('#wp_assetrows');
         if (!box) return;
@@ -230,8 +244,6 @@ export function init(通) {
             const w2 = 通.wp();
             (w2.assetCfg ??= {})[cb.dataset.acfg] = cb.checked;
             save();
-            const sp = box.querySelector(`[data-astat="${cb.dataset.acfg}"]`);
-            if (sp) sp.textContent = cb.checked ? sp.textContent.replace('已停用', '').trim() || '已启用' : '已停用';
             renderAssets();
         }));
         box.querySelectorAll('[data-asel]').forEach(ch => ch.addEventListener('click', () => {
@@ -241,9 +253,9 @@ export function init(通) {
             save();
         }));
     }
-    function reloadAssetRows() { assetBoxBuilt = false; buildAssetRows(); assetBoxBuilt = true; }
+    function reloadAssetRows() { buildAssetRows(); }
 
-    /* 【v3.5·D】方案历史 */
+    /* 【D】方案历史 */
     function renderPlanHist() {
         const el = S('#wp_planhist');
         if (!el) return;
@@ -290,26 +302,26 @@ export function init(通) {
 
     /* ---- 绑定 ---- */
     const R = () => 通.root();
-    接(R(), '#wp_atom_q', 'input', () => { renderAtomChips(); renderPools(); });
-    接(R(), '#wp_addevb', 'click', () => {
-        const v = S('#wp_addev').value.trim();
-        if (!v) { 通.stat('❌ 先输入自由事件'); return; }
-        toggleNode('事件', v);
-        const P = 通.pools();
-        if (!P['事件'].includes(v)) { P['事件'].push(v); save(); }
-        S('#wp_addev').value = '';
-        通.stat(`✅ 自由事件「${v}」已加入`);
-    });
-    ['契机', '转折', '口味', '事后', '定位'].forEach(cat => {
-        接(R(), `[data-wpadd="${cat}"]`, 'click', () => {
-            const inp = R().querySelector('#wp_add_' + cat);
+    /* 【v3.6】全局搜索: 全类过滤+命中类自动展开 */
+    接(R(), '#wp_atom_q', 'input', () => renderPools());
+    /* 【v3.6】➕ = 存入系统词池(跨工程) + 自动选中进③ (六类统一; 事件沿用旧id保对账) */
+    ['事件', '契机', '转折', '口味', '事后', '定位'].forEach(cat => {
+        const btnSel = cat === '事件' ? '#wp_addevb' : `[data-wpadd="${cat}"]`;
+        const inpSel = cat === '事件' ? '#wp_addev' : '#wp_add_' + cat;
+        接(R(), btnSel, 'click', () => {
+            const inp = R().querySelector(inpSel);
             const v = ((inp && inp.value) || '').trim();
-            if (!v) { 通.stat('❌ 先输入自定义词'); return; }
+            if (!v) { 通.stat('❌ 先输入描述'); return; }
+            const w = 通.wp();
             const P = 通.pools();
             if (!P[cat].includes(v)) P[cat].push(v);
-            toggleNode(cat, v);
-            if (inp) inp.value = '';
+            if (!w.nodes.some(n => n.type === cat && n.text === v)) w.nodes.push({ type: cat, text: v });
             save();
+            if (inp) inp.value = '';
+            catOpen[cat] = true;
+            renderPools(); renderNodes();
+            if (w.useAssets !== false) renderAssets();
+            通.stat(`➕ 「${v}」已存入${cat}词池并选中——③总栏目可见, 跨工程可用`);
         });
     });
     接(R(), '#wp_mgr', 'click', () => {
@@ -417,18 +429,18 @@ export function init(通) {
         try { ta.setSelectionRange(pos + 1, pos + 1); } catch (e) {}
         通.stat('📍 已插入织入点标记 ‸(生成时新内容将拼接在此处; 写回/入库内容不含标记)');
     });
-    /* 【v3.4b·B】掩码档位存档 */
+    /* 掩码档位存档 */
     接(R(), '#wp_gen', 'change', (ev) => {
         通.wp().genMode = ev.target.value;
         save();
         通.stat(`掩码档位: ${{ 'masked-soft': '掩码soft', 'masked-hard': '掩码hard', 'plain': '明文' }[ev.target.value] || ev.target.value}`);
     });
-    /* 【项1】素材增强总开关 */
+    /* 素材增强总开关 */
     接(R(), '#wp_useassets', 'change', (ev) => {
         通.wp().useAssets = ev.target.checked;
         save(); renderAssets();
     });
-    /* 【B】B表开关 / 自加词 */
+    /* B表开关 / 自加词 */
     接(R(), '#wp_btg', 'click', () => {
         if (!通.mask2) { 通.stat('❌ mask2 未加载, B表不可用'); return; }
         通.mask2.bSet(!通.mask2.bOn());
@@ -454,7 +466,7 @@ export function init(通) {
             通.stat(`✅ 已添加「${e.w}」→ 代号 ${e.c}(织入掩码立即生效)`);
         } catch (e2) { 通.stat('❌ 添加失败: ' + e2.message); }
     });
-    /* 【v3.5·E】全部存档 */
+    /* 【E】全部存档 */
     接(R(), '#wp_starall', 'click', () => {
         const w = 通.wp();
         if (!w.nodes.length) { 通.stat('❌ 没有已选路标'); return; }
@@ -464,7 +476,7 @@ export function init(通) {
         save(); renderPools();
         通.stat(`⭐ 已存档${n}个新词入词池(${w.nodes.length - n}个重复跳过)——各分类标题下可见`);
     });
-    /* 【v3.5·D】接线方案 */
+    /* 【D】接线方案 */
     接(R(), '#wp_plan', 'click', () => 通.发布('方案请求', {}));
     接(R(), '#wp_planopen', 'click', () => {
         const box = S('#wp_planbox');
@@ -496,7 +508,7 @@ export function init(通) {
         const box = S('#wp_planbox');
         if (box) box.style.display = 'none';
     });
-    /* 【v3.5·F】素材详情面板 */
+    /* 【F】素材详情面板 */
     接(R(), '#wp_assetbox_tg', 'click', () => {
         const box = S('#wp_assetbox');
         const open = box.style.display !== 'none';
@@ -513,7 +525,6 @@ export function init(通) {
         box.querySelectorAll('[data-aov]').forEach(ta => {
             const k = ta.dataset.aov;
             const v = ta.value.trim();
-            /* 与自动内容相同 → 不冻结; 不同 → 覆盖冻结 */
             w.assetOv[k] = (v === String(autoOf[k] || '').trim() || !v) ? '' : ta.value;
         });
         save();
@@ -548,10 +559,11 @@ export function init(通) {
         if (bar) bar.style.display = 'none';
     });
 
-    bus.on('lexicon:updated', () => { renderAtomChips(); renderAssets(); });
-    R().querySelectorAll('details.wp-sec').forEach(d => d.addEventListener('toggle', () => { if (d.open) renderAtomChips(); }));
+    bus.on('lexicon:updated', () => { renderPools(); renderAssets(); });
+    R().querySelectorAll('details.wp-sec').forEach(d => d.addEventListener('toggle', () => { if (d.open) renderPools(); }));
 
-    通.注册渲染('chips', () => { renderAtomChips(); renderPools(); });
+    /* 注册到主程序刷新器 */
+    通.注册渲染('chips', () => { renderPools(); });
     通.注册渲染('nodes', renderNodes);
     通.注册渲染('rules', () => { renderRules(); renderRuleLine(); });
     通.注册渲染('assets', renderAssets);
