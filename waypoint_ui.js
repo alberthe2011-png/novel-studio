@@ -1,6 +1,5 @@
 /* W·路标织入 — 子程序·界面渲染
- * 职责: 原子chips / 词池chips(六类·含事件·折叠·分组·限高) / 已选路标 / 提示 / 规律库编辑 / B表开关+自加词管理 / 接线图内嵌区
- * 数据与工具全部经「通道」取自主程序, 本文件无重复声明
+ * 职责: 原子chips / 词池chips(六类·含事件·折叠·分组·限高) / 已选路标 / 提示 / 规律库编辑 / B表开关+自加词管理 / 接线图区
  */
 import { save, bus, downloadJSON, safeJSON } from './core.js';
 
@@ -8,11 +7,7 @@ export function init(通) {
     const S = s => 通.root().querySelector(s);
     const esc = 通.esc, escAttr = 通.escAttr, enc = 通.enc, dec = 通.dec;
     let mgrMode = false;
-
-    function 接(sel, ev, fn) {
-        try { const el = S(sel); if (el) el.addEventListener(ev, fn); }
-        catch (e) { console.error('[WP-ui]', sel, e); }
-    }
+    const fold = {};
 
     function renderAtomChips() {
         const box = S('#wp_atoms');
@@ -31,6 +26,7 @@ export function init(通) {
     function renderPools() {
         const P = 通.pools();
         const w = 通.wp();
+        const CU = 通.CONTACT_UNITS();
         通.TYPES.forEach(cat => {
             const box = S('#wp_ch_' + cat);
             if (!box) return;
@@ -38,12 +34,11 @@ export function init(通) {
             const gm = {}; const order = [];
             words.forEach(word => {
                 const isCustom = (P[cat] || []).includes(word);
-                let g = '预置', t = word;
-                if (cat === '事件') {
-                    g = (通.L.CONTACT_UNITS || []).includes(word) ? '接触单元' : (isCustom ? (word.indexOf(':') > 0 ? word.slice(0, word.indexOf(':')) : '自填') : '接触单元');
-                } else if (isCustom) {
-                    if (word.indexOf(':') > 0) { g = word.slice(0, word.indexOf(':')); t = word.slice(word.indexOf(':') + 1); }
-                    else g = '自加';
+                let g = cat === '事件' ? (CU.includes(word) ? '接触单元' : '自填') : '预置';
+                let t = word;
+                if (isCustom && word.indexOf(':') > 0) {
+                    g = word.slice(0, word.indexOf(':'));
+                    t = word.slice(word.indexOf(':') + 1);
                 }
                 if (!gm[g]) { gm[g] = []; order.push(g); }
                 gm[g].push({ full: word, t });
@@ -72,6 +67,7 @@ export function init(通) {
                 save(); renderPools(); renderNodes();
             }));
         });
+        /* 折叠头 */
         通.TYPES.forEach(cat => {
             const head = S('#wp_hd_' + cat);
             if (!head || head.dataset.bound) return;
@@ -139,24 +135,7 @@ export function init(通) {
         box.querySelectorAll('[data-wprt]').forEach(ta => ta.addEventListener('change', () => { 通.rules()[ta.dataset.wprt].tx = ta.value; save(); }));
     }
 
-    /* B表开关行 + 自加词管理 */
-    function renderBLine() {
-        const el = S('#wp_bline');
-        if (!el || !通.mask2) return;
-        el.textContent = 'B表' + (通.mask2.bOn() ? '开启' : '关闭') + '｜自加词 ' + 通.mask2.wayWords().length + ' 个';
-    }
-    function renderWordsMgr() {
-        const box = S('#wp_words_box');
-        if (!box || !通.mask2) return;
-        const arr = 通.mask2.wayWords();
-        box.innerHTML = arr.length ? arr.map(x => `<div class="ns-row" style="margin:2px 0"><span style="flex:1;min-width:0">[${esc(x.t || 'B')}] ${esc(x.w)} → ${esc(x.c)}${x.note ? '｜' + esc(x.note) : ''}</span><button class="menu_button" data-wxdel="${escAttr(x.c)}" style="flex:0 0 40px">✕</button></div>`).join('') : '<span style="opacity:.6">（无自加词——下方添加）</span>';
-        box.querySelectorAll('[data-wxdel]').forEach(b => b.addEventListener('click', () => {
-            if (!confirm('删除自加词 ' + b.dataset.wxdel + '?')) return;
-            try { 通.mask2.delWayWord(b.dataset.wxdel); renderWordsMgr(); renderBLine(); } catch (e) { 通.stat('❌ ' + e.message); }
-        }));
-    }
-
-    /* 接线图内嵌区(非悬浮): 展开显隐 + 记录导航文字 */
+    /* 接线图区(内嵌·非悬浮): 展开显隐 + 记录导航 */
     function renderPrev() {
         const w = 通.wp();
         const box = S('#wp_prevbox');
@@ -235,35 +214,6 @@ export function init(通) {
             通.stat('✅ 已导入规律配置');
         } catch (e) { 通.stat('❌ 导入失败: ' + e.message); }
     });
-    /* B表开关 + 自加词管理(容器在④生成区) */
-    接('#wp_btg', 'click', () => {
-        if (!通.mask2) { 通.stat('⚠ mask2 未装载'); return; }
-        通.mask2.bSet(!通.mask2.bOn());
-        renderBLine();
-        const btg = S('#wp_btg');
-        if (btg) btg.textContent = '🅱 B表掩码: ' + (通.mask2.bOn() ? '✅' : '⬜');
-        通.stat(通.mask2.bOn() ? '✅ B表掩码已开启' : '⬜ B表掩码已关闭');
-    });
-    接('#wp_wmgb', 'click', () => {
-        if (!通.mask2) { 通.stat('⚠ mask2 未装载'); return; }
-        const box = S('#wp_words_box');
-        const open = box.style.display !== 'none';
-        box.style.display = open ? 'none' : '';
-        S('#wp_wmgb').textContent = open ? '📝 自加词管理(点开展开)' : '📝 收起自加词管理';
-        if (!open) renderWordsMgr();
-    });
-    接('#wp_wadd', 'click', () => {
-        if (!通.mask2) { 通.stat('⚠ mask2 未装载'); return; }
-        const w = S('#wp_wadd_w').value.trim();
-        const note = S('#wp_wadd_n').value.trim();
-        if (!w) { 通.stat('❌ 先输入词'); return; }
-        try {
-            const c = 通.mask2.nextWayCode();
-            通.mask2.addWayWord(w, c, 'B', note);
-            renderWordsMgr(); renderBLine();
-            通.stat(`✅ 自加词「${w}」→ ${c}`);
-        } catch (e) { 通.stat('❌ ' + e.message); }
-    });
 
     bus.on('lexicon:updated', () => renderAtomChips());
     通.root().querySelectorAll('details.wp-sec').forEach(d => d.addEventListener('toggle', () => { if (d.open) renderAtomChips(); }));
@@ -272,7 +222,6 @@ export function init(通) {
     通.注册渲染('chips', () => { renderAtomChips(); renderPools(); });
     通.注册渲染('nodes', renderNodes);
     通.注册渲染('rules', () => { renderRules(); renderRuleLine(); });
-    通.注册渲染('bline', renderBLine);
     通.注册渲染('prev', renderPrev);
     通.全部刷新();
 }
