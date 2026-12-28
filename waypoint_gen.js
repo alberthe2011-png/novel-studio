@@ -1,5 +1,5 @@
 /* W·路标织入 — 子程序·生成引擎
- * 职责: 接线图 / 织入生成(纯新增正文+程序三段拼接·掩码多表·三档输入范围·路标验收补写) / 写回 / 导出
+ * 职责: 接线图(独立按钮·历史10条·可编辑) / 织入生成(纯新增正文+程序三段拼接·掩码多表·三档输入范围·路标验收补写) / 写回 / 导出
  */
 import { project, save, llm, isRefusalLike, download } from './core.js';
 import { maskText, unmaskText, LEGEND } from './mask.js';
@@ -9,7 +9,6 @@ export function init(通) {
     const L = () => 通.L;
     let running = false;
 
-    /* 守卫式接线: 元素缺失时跳过(旧骨架兼容), 不中断后续绑定 */
     function 接(sel, ev, fn) {
         try { const el = $(sel); if (el) el.addEventListener(ev, fn); }
         catch (e) { console.error('[WP-gen]', sel, e); }
@@ -33,7 +32,8 @@ export function init(通) {
         return { segs: a.text.split('\u0000'), map: a.map };
     }
 
-    async function makePreview() {
+    /* 接线图(独立按钮): 生成→存历史(≤10条)→自动展开内嵌区 */
+    async function makeWiring() {
         if (running) { 通.stat('⏳ 有任务运行中, 请等待'); return; }
         const w = 通.wp();
         if (!w.nodes.length) { 通.stat('❌ 先选路标'); return; }
@@ -66,12 +66,55 @@ ${seg[1] || ''}`, { label: '接线图·' + lv });
                 if (out) break;
             }
         } finally { running = false; }
-        if (!out) { 通.stat('❌ 接线图两档均被拦截——可直接点生成跳过'); return; }
-        w.preview = out; save(); 通.全部刷新();
-        通.stat('✅ 接线图已出——可在弹窗中浏览/微调, 确认后出正文');
+        if (!out) { 通.stat('❌ 接线图两档均被拦截——可稍后再试或直接「📝 织入生成」'); return; }
+        w.prevHist ??= [];
+        w.prevHist.push({ text: out, ts: Date.now() });
+        while (w.prevHist.length > 10) w.prevHist.shift();
+        w.prevIdx = w.prevHist.length - 1;
+        w.prev = out;
+        w.prevOpen = true;
+        save(); 通.全部刷新();
+        通.stat(`✅ 接线图已生成（存档${w.prevHist.length}条）——可编辑/翻阅记录, 点「✅ 按此接线出正文」`);
     }
 
-    async function wpGenerate() {
+    /* 接线图历史: 导航(先存当前编辑) / 删本条 / 保存修改 */
+    function histNav(d) {
+        const w = 通.wp();
+        const arr = w.prevHist ??= [];
+        if (!arr.length) return;
+        w.prevIdx ??= arr.length - 1;
+        const tx = $('#wp_prev_tx');
+        if (tx && 'value' in tx && arr[w.prevIdx]) arr[w.prevIdx].text = tx.value;
+        let i = w.prevIdx + d;
+        if (i < 0) i = 0;
+        if (i > arr.length - 1) i = arr.length - 1;
+        w.prevIdx = i; w.prev = arr[i].text;
+        save(); 通.全部刷新();
+    }
+    function histDel() {
+        const w = 通.wp();
+        const arr = w.prevHist ??= [];
+        if (!arr.length) return;
+        w.prevIdx ??= arr.length - 1;
+        arr.splice(w.prevIdx, 1);
+        if (!arr.length) { w.prevIdx = 0; w.prev = ''; }
+        else { w.prevIdx = Math.min(w.prevIdx, arr.length - 1); w.prev = arr[w.prevIdx].text; }
+        save(); 通.全部刷新();
+    }
+    function histSave() {
+        const w = 通.wp();
+        const tx = $('#wp_prev_tx');
+        if (tx && 'value' in tx) {
+            w.prev = tx.value;
+            w.prevHist ??= [];
+            if (w.prevHist[w.prevIdx]) w.prevHist[w.prevIdx].text = tx.value;
+            save();
+            通.stat('💾 接线图修改已保存');
+        }
+    }
+
+    /* 织入生成: opts.withWiring=true 时按当前接线图执行; 否则纯路标直接织入 */
+    async function wpGenerate(opts = {}) {
         if (running) { 通.stat('⏳ 有任务运行中, 请等待'); return; }
         const w = 通.wp();
         const frag = ($('#wp_frag').value || '').trim();
@@ -79,11 +122,9 @@ ${seg[1] || ''}`, { label: '接线图·' + lv });
         if (!frag) { 通.stat('❌ 待改写片段为空——截取/选中/直接粘贴'); return; }
         if (!w.nodes.length) { 通.stat('❌ 至少点选 1 个路标'); return; }
         if (!w.nodes.some(n => n.type === '事件')) { 通.stat('❌ 至少需要 1 个事件类路标(做什么)'); return; }
-        /* 织入点(片段内) + 三段式拆分 */
         const p = weavePosIn(frag);
         const anch = Math.max(0, Number($('#wp_anch').value) || 300);
         const sw = L().splitForWeave(frag, p, anch);
-        /* 片段在源文本中的位置(供写回) */
         if (w.fs < 0 || w.src.slice(w.fs, w.fe) !== frag) {
             const pos = src.indexOf(frag);
             if (pos >= 0) { w.fs = pos; w.fe = pos + frag.length; } else { w.fs = -1; w.fe = -1; }
@@ -98,8 +139,8 @@ ${seg[1] || ''}`, { label: '接线图·' + lv });
         const orderLine = forced ? '· 路标必须按编号顺序依次出现(顺序之间的因果过渡由你原创)' : '· 路标出现顺序由你按因果关系自行安排';
         const modeLine = 通.MODE_LINE[mode] || 通.MODE_LINE.during;
         const rulesTx = 通.rulesBlockText();
-        const usePrev = w.wantPrev && !!w.preview;
-        const prevBlock = usePrev ? `【接线图·已确认, 按此执行】\n${w.preview}` : '';
+        const withWiring = !!opts.withWiring && !!(w.prev && String(w.prev).trim());
+        const prevBlock = withWiring ? `【接线图·已确认, 按此执行——顺序/因果以接线图为准】\n${w.prev}` : '';
         const btn = $('#wp_go');
         btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = '⏳ 织入中…';
         running = true;
@@ -159,7 +200,7 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
         }
         btn.disabled = false; btn.textContent = oldTxt;
         running = false;
-        if (!out) { 通.stat('❌ 各档均被拦截/失败——①换通道 ②弱化路标措辞 ③稍后再试'); return; }
+        if (!out) { 通.stat('❌ 各档均被拦截/失败——①就地切B表/管理自加词 ②弱化路标措辞 ③稍后再试'); return; }
         /* 本地三段拼接: 前段原文 + 新内容 + 后段原文 (原文逐字保证) */
         const newFrag = sw.pre + out + sw.post;
         w.origFrag = frag;
@@ -189,33 +230,28 @@ ${masked ? `【代号对照】${LEGEND}\n【代号书写铁律】敏感部位与
         通.stat('⤒ 已写回源文本——可继续选取下一段连续织入');
     }
 
-    /* ---- 绑定(守卫式) ---- */
-    接('#wp_go', 'click', async () => {
-        const x = 通.wp();
-        if (x.wantPrev && !x.preview) { await makePreview(); return; }
-        await wpGenerate();
-    });
+    /* ---- 绑定 ---- */
+    接('#wp_wiring', 'click', () => makeWiring());
+    接('#wp_prevopen', 'click', () => { const w = 通.wp(); w.prevOpen = !w.prevOpen; save(); 通.全部刷新(); });
+    接('#wp_go', 'click', () => wpGenerate());
     接('#wp_pv_go', 'click', () => {
         const tx = $('#wp_prev_tx');
-        if (tx && 'value' in tx) { 通.wp().preview = tx.value; save(); }   /* 编辑版生效 */
-        wpGenerate();
+        const w = 通.wp();
+        if (tx && 'value' in tx) { w.prev = tx.value; w.prevHist ??= []; if (w.prevHist[w.prevIdx]) w.prevHist[w.prevIdx].text = tx.value; }
+        save(); w.prevOpen = false; 通.全部刷新();
+        wpGenerate({ withWiring: true });
     });
-    接('#wp_pv_reroll', 'click', () => {
-        if (!confirm('重新接线将覆盖当前接线图(含编辑), 继续?')) return;
-        makePreview();
-    });
-    接('#wp_pv_skip', 'click', () => {
-        通.wp().preview = ''; save();
-        const b = $('#wp_prevbox'); if (b) b.style.display = 'none';
-        wpGenerate();
-    });
-    接('#wp_pv_close', 'click', () => { const b = $('#wp_prevbox'); if (b) b.style.display = 'none'; });
+    接('#wp_pv_save', 'click', () => histSave());
+    接('#wp_pv_up', 'click', () => histNav(-1));
+    接('#wp_pv_dn', 'click', () => histNav(1));
+    接('#wp_pv_del', 'click', () => histDel());
     接('#wp_pv_copy', 'click', async () => {
         const tx = $('#wp_prev_tx');
         const txt = tx && 'value' in tx ? tx.value : (tx ? tx.textContent : '');
         const ok = await 通.copyText(txt);
         通.stat(ok ? '✅ 接线图已复制' : '⚠ 复制失败——请长按手动复制');
     });
+    接('#wp_pv_hide', 'click', () => { const w = 通.wp(); w.prevOpen = false; save(); 通.全部刷新(); });
     接('#wp_back', 'click', () => writeBack());
     接('#wp_copy', 'click', async () => {
         const ok = await 通.copyText($('#wp_out').value);
