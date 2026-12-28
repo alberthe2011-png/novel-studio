@@ -1,6 +1,7 @@
 /* W·路标织入 — 共享库（数据层 + 纯工具）
  * 所有共享名字在本文件只声明一次; 主程序与子程序经 import / 通道使用
  * 无任何顶层可执行副作用
+ * 新增: splitForWeave 三段式拆分(修a·纯新增正文+本地拼接的数据基础)
  */
 import { ext, project, save, bus } from './core.js';
 
@@ -25,7 +26,7 @@ export function catWords(cat) {
     return cat === '事件' ? [...CONTACT_UNITS, ...cus] : [...PRESETS[cat], ...cus];
 }
 
-/* ---- 规律库 ---- */
+/* ---- 规律库（默认五组·全部可改） ---- */
 export const RULE_KEYS = ['结构', '男主视角', '女主书写', '循环剂量', '不可明说'];
 export const DEFAULT_RULES = {
     '结构': { on: true, tx: '· 铺垫与合理性解释压缩至最少(不超过两成篇幅), 篇幅大头给接触主体\n· 接触客观上短暂, 主观上绵长: 客观两秒, 描写写足\n· 双通道叠写: 男主的触觉感受 + 女主的视觉泄露, 同时在场' },
@@ -54,9 +55,9 @@ export function wp() {
     const p = project();
     const w = p.artifacts.waypoint ??= {
         src: '', kw: '', pre: 600, post: 200, hits: [], curHit: -1,
-        frag: '', fs: -1, fe: -1,
+        frag: '', fs: -1, fe: -1, origFrag: '',
         nodes: [], orderMode: 'free', wantPrev: false, preview: '',
-        result: ''
+        scope: 'ctx', result: ''
     };
     w.nodes ??= []; w.hits ??= [];
     return w;
@@ -77,9 +78,9 @@ export function grams(text) {
 export function nodeHit(text, out) { return grams(text).some(g => out.includes(g)); }
 
 export const MODE_LINE = {
-    during: '织入规则: 在原文动作进行到一半时自然织入, 原有动作不停顿, 新内容与原动作并行展开',
-    before: '织入规则: 织入内容作为原动作的前置铺垫, 由片段开头的互动自然升级',
-    after: '织入规则: 织入内容在原动作收尾后延续发生, 情绪与身体状态承接收尾时的状态'
+    during: '织入规则: 新内容在织入点处与原动作并行展开, 前后与原文状态自然衔接',
+    before: '织入规则: 新内容作为原动作的前置铺垫, 结尾自然过渡进织入点之后的原文',
+    after: '织入规则: 新内容在织入点之前的原动作结束后延续发生, 承接其结束状态'
 };
 
 export async function copyText(text) {
@@ -111,8 +112,23 @@ export function updateSrcLen(rootEl) {
     if (el) el.textContent = '源文本: ' + ((rootEl && rootEl.querySelector('#wp_src').value) || '').length + '字';
 }
 
+/* ---- 三段式拆分(修a): 按织入点切 前段/后段(本地保留) + 上下文窗口(发LLM) ---- */
+export function splitForWeave(frag, p, win) {
+    const s = String(frag || '');
+    const pos = Math.max(0, Math.min(s.length, Number(p) || 0));
+    const wd = Math.max(60, Number(win) || 300);
+    return {
+        pre: s.slice(0, pos),                            /* 本地保留, 逐字不动 */
+        post: s.slice(pos),                              /* 本地保留, 逐字不动 */
+        ctx: s.slice(Math.max(0, pos - wd), Math.min(s.length, pos + wd)), /* 上下文窗口(发LLM参考) */
+        pos
+    };
+}
+
+/* ---- 界面样式 ---- */
 export const WP_CSS = `
 .wp-chip{display:inline-block;border:1px solid var(--SmartThemeBorderColor,#666);border-radius:12px;padding:2px 10px;margin:2px;cursor:pointer;font-size:12px;user-select:none}
 .wp-chip.on{background:#7c3aed;border-color:#7c3aed;color:#fff}
 .wp-sec{border:1px solid var(--SmartThemeBorderColor,#666);border-radius:8px;padding:6px 8px;margin:8px 0}
-.wp-sec b.cat{font-size:12px}`;
+.wp-sec b.cat{font-size:12px;cursor:pointer}
+.wp-fold{max-height:150px;overflow:auto}`;
