@@ -2,6 +2,7 @@
  * 逻辑全在子文件: waypoint_lib.js(共享库) / waypoint_ui.js(界面) / waypoint_gen.js(生成引擎) / mask2.js(B表掩码)
  * 主程序顶层只声明: id / title / MROOT / errMsg / escH / html / mount —— 无任何逻辑函数
  * mount 分段守卫: 每段接线独立保护, 出错显示在面板顶部错误行, 不再静默死亡
+ * 装载顺序: 共享库 → mask2(必须先于界面/引擎挂通道) → 界面 → 生成引擎
  */
 import { ext, project, save, readSmart } from './core.js';
 
@@ -14,7 +15,7 @@ const escH = x => String(x ?? '').replace(/</g, '&lt;');
 
 export function html() {
     return `
-    <div class="ne-status">做什么: 完形填空式织入——定位一段文本(独立读文件/粘贴/S1借入, 不碰主程序) → 点选3~5个路标(六类) → LLM只生成新增正文 → 程序本地拼接原文(逐字保证)。全程掩码; 生成后逐路标验收, 缺失自动补写; 结果可⤒写回源文本连续加工。输入范围三档可选; 创作规律在「规·规律库」可调教; 掩码A表(mask.js·不动)+B表(mask2·路标用字)可开关叠加, 自加词全局跨工程。</div>
+    <div class="ne-status">做什么: 完形填空式织入——定位一段文本(独立读文件/粘贴/S1借入, 不碰主程序) → 点选3~5个路标 → 生成。LLM只生成新增正文, 程序本地拼接原文(逐字保证); 全程掩码(A表+B表可开关); 生成后逐路标验收, 缺失自动补写; 结果可⤒写回源文本连续加工。被拦截时: 就地切B表/管理自加词→重试。</div>
 
     <div class="ns-row">
         <button id="wp_ruletg" class="menu_button" style="flex:0 0 auto">规·规律库（点开展开）</button>
@@ -27,20 +28,6 @@ export function html() {
             <button id="wp_rdef" class="menu_button" style="flex:0 0 140px">↺ 恢复默认规律</button>
             <button id="wp_rexp" class="menu_button" style="flex:0 0 140px">⬇ 导出规律</button>
             <label class="menu_button" style="cursor:pointer;flex:0 0 140px">📂 导入规律<input id="wp_rimp" type="file" accept=".json" style="display:none"></label>
-        </div>
-        <div class="ns-row">
-            <button id="wp_btg" class="menu_button" style="flex:0 0 170px">🅱 B表掩码开关</button>
-            <span id="wp_bline" style="font-size:12px;opacity:.85;align-self:center"></span>
-        </div>
-        <div class="ne-buttons">
-            <button id="wp_wmgb" class="menu_button" style="flex:0 0 220px">📝 自加词管理(点开展开)</button>
-        </div>
-        <div id="wp_words_box" style="display:none;border-top:1px solid var(--SmartThemeBorderColor,#555);padding-top:4px">
-            <div class="ns-row">
-                <span>新词<input id="wp_wadd_w" type="text" class="text_pole" placeholder="例: 隔门听声"></span>
-                <span>备注<input id="wp_wadd_n" type="text" class="text_pole" placeholder="可选"></span>
-            </div>
-            <div class="ne-buttons"><button id="wp_wadd" class="menu_button" style="flex:0 0 120px">➕ 添加(代号自动分配)</button></div>
         </div>
     </div>
 
@@ -101,32 +88,54 @@ export function html() {
         <div class="ns-row">
             <label style="font-weight:400;display:flex;gap:4px;align-items:center"><input type="radio" name="wp_ord" id="wp_ord_forced" value="forced">按我的顺序</label>
             <label style="font-weight:400;display:flex;gap:4px;align-items:center"><input type="radio" name="wp_ord" id="wp_ord_free" value="free" checked>AI自由排列</label>
-            <label style="font-weight:400;display:flex;gap:4px;align-items:center"><input id="wp_wantprev" type="checkbox">先出接线图</label>
-            <button id="wp_prevopen" class="menu_button" style="flex:0 0 150px">📖 查看接线图</button>
         </div>
     </div>
 
-    <details class="wp-sec">
-        <summary>参数（默认即可）</summary>
+    <div class="wp-sec">
+        <b>④ 生成（被拦截时: 就地切B表 / 管理自加词 → 直接重试）</b>
         <div class="ns-row">
-            <span>输入范围<select id="wp_scope" class="text_pole"><option value="ctx">织入点上下文(默认·省)</option><option value="frag">所在片段全文</option><option value="full">全文(自动截取)</option></select></span>
-            <span>前后文锚<input id="wp_anch" type="number" value="300"></span>
+            <button id="wp_btg" class="menu_button" style="flex:0 0 170px">🅱 B表掩码: ✅</button>
+            <span id="wp_bline" style="font-size:11px;opacity:.85;align-self:center;flex:1"></span>
         </div>
-        <div class="ns-row">
-            <span>目标字数(新增内容)<input id="wp_words" type="number" value="800"></span>
-            <span>生成模式<select id="wp_gen" class="text_pole"><option value="masked">掩码直写</option><option value="plain">明文直写</option></select></span>
+        <div class="ne-buttons">
+            <button id="wp_wmgb" class="menu_button" style="flex:0 0 240px">📝 自加词管理(点开展开)</button>
         </div>
-        <div class="ns-row">
-            <span>织入方式<select id="wp_mode" class="text_pole"><option value="during">动作进行中织入</option><option value="before">前置铺垫</option><option value="after">收尾延续</option></select></span>
+        <div id="wp_words_box" style="display:none;border-top:1px solid var(--SmartThemeBorderColor,#555);padding-top:4px">
+            <div class="ns-row">
+                <span>新词<input id="wp_wadd_w" type="text" class="text_pole" placeholder="例: 隔门听声"></span>
+                <span>备注<input id="wp_wadd_n" type="text" class="text_pole" placeholder="可选"></span>
+            </div>
+            <div class="ne-buttons"><button id="wp_wadd" class="menu_button" style="flex:0 0 200px">➕ 添加(代号自动分配)</button></div>
         </div>
-    </details>
-
-    <div class="ne-buttons">
-        <button id="wp_go" class="menu_button">📝 织入生成（掩码·自动验收补写）</button>
-        <button id="wp_clear" class="menu_button" style="flex:0 0 96px;font-size:11px;border-color:#a33;color:#e77">🧹 清空</button>
-        <button id="wp_chn" class="menu_button" style="flex:0 0 170px">🔀 通道：独立API</button>
+        <div class="ne-buttons">
+            <button id="wp_wiring" class="menu_button">🧭 生成接线图</button>
+            <button id="wp_prevopen" class="menu_button" style="flex:0 0 210px">📖 查看/隐藏接线图</button>
+        </div>
+        <div class="ne-buttons">
+            <button id="wp_go" class="menu_button">📝 织入生成（无接线·直接）</button>
+            <button id="wp_clear" class="menu_button" style="flex:0 0 90px;font-size:11px;border-color:#a33;color:#e77">🧹清空</button>
+            <button id="wp_chn" class="menu_button" style="flex:0 0 130px">🔀 通道</button>
+        </div>
+        <div id="wp_stat" class="ne-status">就绪</div>
     </div>
-    <div id="wp_stat" class="ne-status">就绪</div>
+
+    <div id="wp_prevbox" style="display:none;border:1px solid var(--SmartThemeBorderColor,#555);border-radius:6px;padding:6px;margin:6px 0">
+        <div class="ns-row">
+            <b style="align-self:center">🧭 接线图</b>
+            <span id="wp_prev_nav" style="font-size:12px;opacity:.85;align-self:center;flex:1"></span>
+            <button id="wp_pv_del" class="menu_button" style="flex:0 0 110px">🗑 删本条</button>
+        </div>
+        <div class="ne-status">可直接编辑——出正文按编辑后的版本执行; 删去的行, 对应路标本轮不验收</div>
+        <textarea id="wp_prev_tx" class="text_pole textarea_compact" rows="8"></textarea>
+        <div class="ne-buttons">
+            <button id="wp_pv_go" class="menu_button">✅ 按此接线出正文</button>
+            <button id="wp_pv_save" class="menu_button" style="flex:0 0 150px">💾 保存修改</button>
+            <button id="wp_pv_up" class="menu_button" style="flex:0 0 56px">⬆</button>
+            <button id="wp_pv_dn" class="menu_button" style="flex:0 0 56px">⬇</button>
+            <button id="wp_pv_copy" class="menu_button" style="flex:0 0 130px">⬇ 复制</button>
+            <button id="wp_pv_hide" class="menu_button" style="flex:0 0 90px">✕ 收起</button>
+        </div>
+    </div>
 
     <label>结果（拼接后的完整片段·可编辑）</label>
     <textarea id="wp_out" class="text_pole textarea_compact" rows="12"></textarea>
@@ -135,23 +144,6 @@ export function html() {
         <button id="wp_copy" class="menu_button" style="flex:0 0 120px">📋 复制</button>
         <button id="wp_dlout" class="menu_button" style="flex:0 0 140px">⬇ 下载结果</button>
         <button id="wp_dlsrc" class="menu_button" style="flex:0 0 190px">⬇ 下载源文本全文</button>
-    </div>
-
-    <div id="wp_prevbox" style="display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.65);z-index:9990;align-items:center;justify-content:center;padding:10px">
-        <div style="background:var(--grey30,#262626);border:1px solid var(--SmartThemeBorderColor,#666);border-radius:8px;padding:10px;width:min(94vw,560px);max-height:86vh;overflow:auto">
-            <b>接线图（顺序 + 因果）</b>
-            <div class="ne-status">可直接编辑——出正文按编辑后的版本执行; 删去的行, 对应路标本轮不验收</div>
-            <textarea id="wp_prev_tx" class="text_pole textarea_compact" rows="9"></textarea>
-            <div class="ne-buttons">
-                <button id="wp_pv_go" class="menu_button" style="flex:0 0 170px">✅ 按此接线出正文</button>
-                <button id="wp_pv_reroll" class="menu_button" style="flex:0 0 150px">🔄 重新接线</button>
-                <button id="wp_pv_skip" class="menu_button" style="flex:0 0 160px">跳过, 直接生成</button>
-            </div>
-            <div class="ne-buttons">
-                <button id="wp_pv_copy" class="menu_button" style="flex:0 0 170px">⬇ 复制接线图</button>
-                <button id="wp_pv_close" class="menu_button" style="flex:0 0 120px">✕ 关闭</button>
-            </div>
-        </div>
     </div>`;
 }
 
@@ -175,9 +167,11 @@ export function mount(root) {
         try { S(sel).addEventListener(ev, fn); }
         catch (e) { 报错(`${sel} 接线失败: ${errMsg(e)}`); }
     }
+    let L = null;
 
-    /* 共享库装载(失败可见) → 回填 → 通道 → 接线 → 子模块 */
-    import('./waypoint_lib.js').then(L => {
+    /* 装载链: 共享库 → mask2(先挂通道) → 接线 → 界面 → 生成引擎 */
+    import('./waypoint_lib.js').then(lib => {
+        L = lib;
         document.head.insertAdjacentHTML('beforeend', `<style>${L.WP_CSS}</style>`);
         const w = L.wp();
         try {
@@ -220,6 +214,9 @@ export function mount(root) {
         };
         通.注册渲染('源字数', () => L.updateSrcLen(MROOT));
 
+        /* 修④: 装载 mask2(B表) 并挂通道——必须在界面/引擎之前 */
+        return import('./mask2.js').then(m2 => { 通.mask2 = m2; });
+    }).then(() => {
         /* 记c: 清空两段式确认 */
         let clearArmed = false, clearTimer = null;
         接('#wp_clear', 'click', () => {
@@ -230,9 +227,8 @@ export function mount(root) {
                 b.style.background = '#7a1f1f';
                 clearTimer = setTimeout(() => {
                     clearArmed = false;
-                    const b2 = S('#wp_clear');
-                    b2.textContent = '🧹 清空';
-                    b2.style.background = '';
+                    b.textContent = '🧹 清空';
+                    b.style.background = '';
                 }, 5000);
                 return;
             }
@@ -244,12 +240,11 @@ export function mount(root) {
             S('#wp_kw').value = '';
             S('#wp_pre').value = 600;
             S('#wp_post').value = 200;
-            S('#wp_wantprev').checked = false;
             通.全部刷新();
             通.stat('🧹 已清空, 可以开始新一轮');
         });
 
-        /* 记c: 通道切换按钮(与 chswitch 同逻辑·全局生效) */
+        /* 记c: 通道切换按钮(全局生效) */
         function chnLabel() {
             const b = S('#wp_chn');
             if (b) b.textContent = ext.api.mode === 'own' ? '🔀 通道：独立API' : '🔀 通道：酒馆主连接';
@@ -346,6 +341,6 @@ export function mount(root) {
         通.全部刷新();
         通.stat('✅ W·路标织入 全部就绪');
     }).catch(e => {
-        报错('❌ 共享库 waypoint_lib.js 加载失败: ' + escH(errMsg(e)) + ' —— 请确认 waypoint_lib.js 已上传到本扩展文件夹, 然后刷新');
+        报错('❌ 初始化中断: ' + errMsg(e) + ' —— 请把本行文字发给开发者');
     });
 }
