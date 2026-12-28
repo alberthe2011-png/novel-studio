@@ -1,9 +1,9 @@
 /* W·路标织入 — 主程序（数据层 + 通道 + 界面骨架 + 子模块装载器）
  * 子程序: waypoint_ui.js(界面渲染) / waypoint_gen.js(生成引擎)
  * 主程序只含: 词池简码数据 / 规律库数据 / 工程数据 / 工具 / 通道 / html骨架 / 文本区接线 / 清空
- * 子程序独立动态加载: 单文件损坏只降级该子模块, 主界面永在
+ * 每个子文件独立动态加载: 单文件损坏只降级该子模块, 主界面永在
  */
-import { ext, project, save, readSmart } from './core.js';
+import { ext, project, save, bus, readSmart } from './core.js';
 
 export const id = 'waypoint';
 export const title = 'W·路标织入（完形填空·独立文本）';
@@ -98,6 +98,15 @@ function updateSrcLen() {
 function lock(v) { wpRunning = !!v; }
 function isLocked() { return wpRunning; }
 
+/* 供子程序使用的共享工具(经通道下发) */
+function maskCfg() { const p = project(); p.mask ??= { level: 'soft', customWords: [] }; return p.mask; }
+function poolAtoms() { let o = []; bus.emit('lexicon:pool', { set: v => { o = v || []; } }); return o; }
+const MODE_LINE = {
+    during: '织入规则: 在原文动作进行到一半时自然织入, 原有动作不停顿, 新内容与原动作并行展开',
+    before: '织入规则: 织入内容作为原动作的前置铺垫, 由片段开头的互动自然升级',
+    after: '织入规则: 织入内容在原动作收尾后延续发生, 情绪与身体状态承接收尾时的状态'
+};
+
 /* ================= 子模块通信 ================= */
 const 渲染表 = {};
 const 订阅表 = {};
@@ -109,6 +118,8 @@ function 全部刷新() {
         try { fn(MROOT); } catch (e) { console.error('[WP]渲染·' + 名, e); }
     });
 }
+function lock(v) { wpRunning = !!v; }
+function isLocked() { return wpRunning; }
 
 /* ================= 通道（子模块唯一可见对象） ================= */
 const 通 = {
@@ -116,7 +127,7 @@ const 通 = {
     TYPES,
     wp, pools, catWords,
     rules, rulesBlockText, 恢复默认规律,
-    maskCfg, poolAtoms,
+    maskCfg, poolAtoms, MODE_LINE,
     esc, escAttr, enc, dec,
     stat, copyText, updateSrcLen, 全部刷新,
     订阅, 发布, 注册渲染,
@@ -251,6 +262,7 @@ const SUBS = [
     { file: './waypoint_ui.js', name: '界面' },
     { file: './waypoint_gen.js', name: '生成引擎' }
 ];
+function errMsg(e) { return String((e && e.message) || e); }
 async function loadSubs() {
     for (const s of SUBS) {
         try {
@@ -263,7 +275,6 @@ async function loadSubs() {
     全部刷新();
     stat('✅ W·路标织入 全部就绪');
 }
-function errMsg(e) { return String((e && e.message) || e); }
 
 export function mount(root) {
     MROOT = root;
