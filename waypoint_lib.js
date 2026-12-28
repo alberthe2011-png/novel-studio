@@ -1,0 +1,118 @@
+/* W·路标织入 — 共享库（数据层 + 纯工具）
+ * 所有共享名字在本文件只声明一次; 主程序与子程序经 import / 通道使用
+ * 无任何顶层可执行副作用
+ */
+import { ext, project, save, bus } from './core.js';
+
+/* ---- 词池简码 ---- */
+export const TYPES = ['事件', '契机', '转折', '口味', '事后', '定位'];
+export const CONTACT_UNITS = ['跌坐·臀压裆', '跪趴·裆磨臀', '叠睡·腿乳压臂', '挤车·臀贴裆', '搀扶·掌托臀', '拉链·指背蹭脊', '按摩·掌根入缝', '洗浴·手滑侧腰', '抱起·胸沉臂弯', '脚踝·丝袜蹭腿', '喂食·指腹擦唇', '递物·指尖相叠'];
+export const PRESETS = {
+    '契机': ['纯意外', '酒精', '赌约', '嫉妒', '将错就错', '试探', '报复', '仪式感'],
+    '转折': ['来电按掉继续', '门外脚步险被发现', '道具滑落', '姿势滑脱', '意外敏感点被发现', '突然温柔', '粗暴反转'],
+    '口味': ['羞耻感', '边缘控制', '权力反转', '耳语命令', '镜面', '温柔粗暴切换'],
+    '事后': ['默契装没事', '涨红脸各自逃开', '他调侃她佯怒', '深夜各自回味', '装醉试探次日装忘', '次日当无事多看一眼', '拉黑一周又解黑', '就这一次口头否认'],
+    '定位': ['事后清醒', '晨起逃开毯子叠齐', '酒精免责', '刻意回避几天', '反话切割', '差点被抓侥幸未破'],
+    '事件': []
+};
+export function pools() {
+    ext.waypools ??= { '契机': [], '转折': [], '口味': [], '事后': [], '定位': [], '事件': [] };
+    TYPES.forEach(t => { ext.waypools[t] ??= []; });
+    return ext.waypools;
+}
+export function catWords(cat) {
+    const cus = pools()[cat] || [];
+    return cat === '事件' ? [...CONTACT_UNITS, ...cus] : [...PRESETS[cat], ...cus];
+}
+
+/* ---- 规律库 ---- */
+export const RULE_KEYS = ['结构', '男主视角', '女主书写', '循环剂量', '不可明说'];
+export const DEFAULT_RULES = {
+    '结构': { on: true, tx: '· 铺垫与合理性解释压缩至最少(不超过两成篇幅), 篇幅大头给接触主体\n· 接触客观上短暂, 主观上绵长: 客观两秒, 描写写足\n· 双通道叠写: 男主的触觉感受 + 女主的视觉泄露, 同时在场' },
+    '男主视角': { on: true, tx: '· 以男主感受为主视角\n· 五感锚点逐项落实: 温度 / 形状 / 软度 / 湿意 / 重量 / 滑' },
+    '女主书写': { on: true, tx: '· 只给三件套: 酡红的脸 / 娇羞慌乱的表情 / 事后处理\n· 反应式框架: 身体先于决定, 动机另记名目(太累/太醉/没醒透)\n· 禁止: 内心戏、动机归因、标签句式(她主动/她渴望/压抑不住)' },
+    '循环剂量': { on: true, tx: '· 剂量三档: 初火=隔布一触即分 / 升温=滞留湿意往复 / 摊牌=直接\n· 循环升级: 初火逐轮缩短, 升温变体逐轮加强, 回退装置逐轮升级\n· 高潮归属: 仅她 / 仅他 / 双方 / 未至——按剧情自然择一' },
+    '不可明说': { on: true, tx: '· 行为可发生, 定义禁止; 禁止任何角色说出关系定义句\n· 结尾停在未定义状态, 事后处理决定关系走向' }
+};
+export function rules() {
+    ext.wayrules ??= JSON.parse(JSON.stringify(DEFAULT_RULES));
+    RULE_KEYS.forEach(k => { ext.wayrules[k] ??= JSON.parse(JSON.stringify(DEFAULT_RULES[k])); });
+    return ext.wayrules;
+}
+export function rulesBlockText() {
+    const r = rules();
+    return RULE_KEYS.filter(k => r[k] && r[k].on && String(r[k].tx).trim())
+        .map(k => `【织入纪律·${k}】\n${r[k].tx}`).join('\n');
+}
+export function 恢复默认规律() {
+    ext.wayrules = JSON.parse(JSON.stringify(DEFAULT_RULES));
+    save();
+}
+
+/* ---- 工程数据 ---- */
+export function wp() {
+    const p = project();
+    const w = p.artifacts.waypoint ??= {
+        src: '', kw: '', pre: 600, post: 200, hits: [], curHit: -1,
+        frag: '', fs: -1, fe: -1,
+        nodes: [], orderMode: 'free', wantPrev: false, preview: '',
+        result: ''
+    };
+    w.nodes ??= []; w.hits ??= [];
+    return w;
+}
+
+/* ---- 工具 ---- */
+export const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const escAttr = x => String(x ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const enc = (cat, text) => encodeURIComponent(cat + '\u0001' + text);
+export const dec = k => { const [cat = '', text = ''] = String(decodeURIComponent(k)).split('\u0001'); return { cat, text }; };
+
+export function grams(text) {
+    const t = String(text).replace(/[·、,，\s]/g, '');
+    const out = [];
+    for (let i = 0; i + 2 <= t.length; i++) out.push(t.slice(i, i + 2));
+    return out;
+}
+export function nodeHit(text, out) { return grams(text).some(g => out.includes(g)); }
+
+export const MODE_LINE = {
+    during: '织入规则: 在原文动作进行到一半时自然织入, 原有动作不停顿, 新内容与原动作并行展开',
+    before: '织入规则: 织入内容作为原动作的前置铺垫, 由片段开头的互动自然升级',
+    after: '织入规则: 织入内容在原动作收尾后延续发生, 情绪与身体状态承接收尾时的状态'
+};
+
+export async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch (e) {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus(); ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            return ok;
+        } catch (e2) { return false; }
+    }
+}
+
+export function maskCfg() { const p = project(); p.mask ??= { level: 'soft', customWords: [] }; return p.mask; }
+export function poolAtoms() { let o = []; bus.emit('lexicon:pool', { set: v => { o = v || []; } }); return o; }
+
+/* 运行锁 + 状态显示 */
+let _running = false;
+export function lock(v) { _running = !!v; }
+export function isLocked() { return _running; }
+export function stat(rootEl, msg) { const el = rootEl && rootEl.querySelector('#wp_stat'); if (el) el.textContent = msg; }
+export function updateSrcLen(rootEl) {
+    const el = rootEl && rootEl.querySelector('#wp_srclen');
+    if (el) el.textContent = '源文本: ' + ((rootEl && rootEl.querySelector('#wp_src').value) || '').length + '字';
+}
+
+export const WP_CSS = `
+.wp-chip{display:inline-block;border:1px solid var(--SmartThemeBorderColor,#666);border-radius:12px;padding:2px 10px;margin:2px;cursor:pointer;font-size:12px;user-select:none}
+.wp-chip.on{background:#7c3aed;border-color:#7c3aed;color:#fff}
+.wp-sec{border:1px solid var(--SmartThemeBorderColor,#666);border-radius:8px;padding:6px 8px;margin:8px 0}
+.wp-sec b.cat{font-size:12px}`;
