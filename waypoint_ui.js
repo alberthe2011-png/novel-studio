@@ -1,7 +1,8 @@
-/* W·路标织入 — 子程序·界面渲染 v3.6a
- * 【v3.6a 修复】通.TYPES 是取值函数, renderPools 两处误写 通.TYPES.forEach(漏括号) →
- *          chips 渲染抛错被静默吞掉+标题点击绑定永远不执行(chips空/标题死/其余正常的全部原因)
- * 其余同 v3.6: 六类统一折叠 / 全局搜索自动展开 / ➕存入并自动选中 / ⭐存档 / 方案盒 / 素材面板
+/* W·路标织入 — 子程序·界面渲染 v3.6b
+ * 【v3.6b·角色包】素材"语感库"升级为"角色包"(所选角色完整档案: 语感库全量>性格>说话风格>关系>台词>外貌, 总截600字)
+ *          + 角色下拉(列出C·角色全部, 切换即写入覆盖字段, 生成立即生效) + 状态卡跟随所选角色
+ *          单文件实现: 组装在ui完成写入覆盖字段, gen按既有"覆盖优先"逻辑零改动生效
+ * 其余同 v3.6a: 六类统一折叠 / 全局搜索 / ➕存入并自动选中 / ⭐存档 / 方案盒 / B表 / 历史+撤销
  */
 import { save, bus, downloadJSON, safeJSON, project, readSmart } from './core.js';
 import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks } from './waypoint_lib.js';
@@ -9,8 +10,46 @@ import { 接, esc, escAttr, enc, dec, WEAVE_MARK, assetBlocks } from './waypoint
 export function init(通) {
     const S = s => 通.root().querySelector(s);
     let mgrMode = false;
-    const catOpen = {};   /* 类级展开状态(默认全收起; 搜索命中时强制展开) */
+    const catOpen = {};
     let assetBoxBuilt = false;
+
+    /* ================= 角色数据(经bus取C·角色, 零跨模块改动) ================= */
+    function getChars() { let o = []; bus.emit('characters:list', { set: v => { o = v || []; } }); return o; }
+    function pickChar(w) {
+        const chars = getChars();
+        return chars.find(c => c.name === w.assetChar) || chars[0] || null;
+    }
+    /* 角色包组装: 优先级 语感库>性格>说话风格>关系>台词>外貌, 总截600字(超长丢低优先级段) */
+    function charPackText(role, cap = 600) {
+        if (!role) return '';
+        const segs = [];
+        const add = (head, v) => {
+            if (v === undefined || v === null) return;
+            const t = typeof v === 'string' ? v.trim() : JSON.stringify(v);
+            if (t) segs.push(head + t);
+        };
+        segs.push('【角色】' + (role.name || ''));
+        add('【语感库】', role.语感库);
+        add('【性格】', role.personality ?? role.性格);
+        add('【说话风格】', role.speech ?? role.说话风格);
+        add('【关系】', role.relation ?? role.关系动力学);
+        add('【台词摘录】', role.quote);
+        add('【外貌】', role.appearance ?? role.外貌);
+        let out = '';
+        for (const s of segs) {
+            if (!s.trim()) continue;
+            if (out.length + s.length + 1 > cap) break;
+            out += (out ? '\n' : '') + s;
+        }
+        if (!out && segs.length) out = segs.find(s => s.trim()).slice(0, cap);
+        return out;
+    }
+    /* 所选角色状态卡文本(与C·角色面板同格式) */
+    function roleStateText(role) {
+        if (!role) return '';
+        const s = role.状态卡 || {};
+        return `${role.name || ''}｜关系阶段:${s.阶段 ?? 0}｜温度:${s.温度 ?? 0}｜衣着状态:${s.衣着状态 || '基准'}｜已用玩法:${(s.已用玩法 || []).join('、') || '无'}`;
+    }
 
     /* ================= ② 六类统一渲染 ================= */
     function renderPools() {
@@ -19,11 +58,9 @@ export function init(通) {
         const qEl = S('#wp_atom_q');
         const q = qEl ? qEl.value.trim().toLowerCase() : '';
         const CU = 通.CONTACT_UNITS();
-        /* 【v3.6a】通.TYPES 是函数, 必须调用: 通.TYPES() */
         通.TYPES().forEach(cat => {
             const box = S('#wp_ch_' + cat);
             if (!box) return;
-            /* 分组构建: 事件类多一个"原子"组(来自联合池); "组名:词"自加词按组名再分 */
             const groups = [];
             if (cat === '事件') {
                 const atoms = 通.poolAtoms()
@@ -47,7 +84,6 @@ export function init(通) {
                 gm[g].push({ full: word, t });
             });
             order.forEach(g => groups.push({ g, items: gm[g] }));
-            /* 搜索命中为空 → 该类折叠隐藏 */
             if (q && !groups.length) {
                 box.style.display = 'none';
                 box.innerHTML = '';
@@ -66,7 +102,6 @@ export function init(通) {
             box.innerHTML = groups.map((grp, gi) =>
                 `<div style="margin:2px 0"><b style="font-size:11px;opacity:.75">${esc(grp.g)}</b><div class="wp-fold">${hits[gi]}</div></div>`
             ).join('') || '<span style="opacity:.6">(空)</span>';
-            /* 展开/收起: 搜索时命中即展开, 否则按手动状态 */
             const isOpen = q ? true : !!catOpen[cat];
             box.style.display = isOpen ? '' : 'none';
             setArrow(cat, isOpen);
@@ -82,7 +117,6 @@ export function init(通) {
                 save(); renderPools(); renderNodes();
             }));
         });
-        /* 标题点击 = 展开/收起(只绑一次) */
         通.TYPES().forEach(cat => {
             const head = S('#wp_hd_' + cat);
             if (!head || head.dataset.bound) return;
@@ -195,7 +229,7 @@ export function init(通) {
         }));
     }
 
-    /* 【F】素材状态行 */
+    /* 【F】素材状态行(显示所选角色) */
     function renderAssets() {
         const el = S('#wp_assets_line');
         if (!el) return;
@@ -203,11 +237,12 @@ export function init(通) {
         if (w.useAssets === false) { el.textContent = '📎素材增强: 关(纯路标+上下文模式)'; return; }
         const A = assetBlocks(w.nodes || []);
         const cfg = w.assetCfg || {};
+        const role = pickChar(w);
         const onN = ['style', 'speech', 'state', 'atoms'].filter(k => cfg[k] !== false).length;
-        el.textContent = `📎素材增强: 开｜启用${onN}/4类｜文风${A.style.text ? '✓' : '✗'} 语感${A.speech.text ? '✓' : '✗'} 状态${A.state.text ? '✓' : '✗'} 原子${A.atoms.names.length}个｜✏可查看/编辑`;
+        el.textContent = `📎素材增强: 开｜角色:${role ? role.name : '(无)'}｜启用${onN}/4类｜文风${A.style.text ? '✓' : '✗'} 角色包${charPackText(role) ? '✓' : '✗'} 状态${roleStateText(role) ? '✓' : '✗'} 原子${A.atoms.names.length}个｜✏可查看/编辑`;
     }
 
-    /* 【F】素材详情面板 */
+    /* 【F·角色包】素材详情面板 */
     function buildAssetRows() {
         const box = S('#wp_assetrows');
         if (!box) return;
@@ -216,10 +251,17 @@ export function init(通) {
         const cfg = w.assetCfg || {};
         const ov = w.assetOv || {};
         const sel = w.atomSel || {};
+        const role = pickChar(w);
+        const autoSpeech = charPackText(role);        /* 角色包=所选角色600字档案 */
+        const autoState = roleStateText(role);        /* 状态卡=同一所选角色 */
+        const chars = getChars();
+        const charSelHtml = `<select data-achar class="text_pole" style="max-width:170px">${chars.length
+            ? chars.map(c => `<option value="${escAttr(c.name)}" ${(w.assetChar || (chars[0] || {}).name) === c.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')
+            : '<option>(无角色——先到C·角色导入)</option>'}</select>`;
         const defs = [
             ['style', '文风锚', A.style.text],
-            ['speech', '语感库', A.speech.text],
-            ['state', '状态卡', A.state.text],
+            ['speech', '角色包', autoSpeech],
+            ['state', '状态卡', autoState],
             ['atoms', '事件原子细节', A.atoms.text]
         ];
         box.innerHTML = defs.map(([k, nm, auto]) => {
@@ -232,8 +274,11 @@ export function init(通) {
                     ? `<div style="margin:3px 0">${A.atoms.names.map(nm2 => `<span class="wp-chip${sel[nm2] !== false ? ' on' : ''}" data-asel="${escAttr(nm2)}">${esc(nm2)}</span>`).join('')}<span style="font-size:11px;opacity:.6;margin-left:4px">点选=带/不带该原子细节</span></div>`
                     : '<div style="opacity:.6;font-size:11px;margin:3px 0">(无命中原子——事件路标需与联合池原子同名)</div>')
                 : '';
+            const charSel = (k === 'speech')
+                ? `<span style="display:flex;gap:6px;align-items:center">角色 ${charSelHtml}</span>`
+                : '';
             return `<div style="border:1px solid var(--SmartThemeBorderColor,#555);border-radius:6px;padding:4px 6px;margin:4px 0">
-                <label style="display:flex;gap:6px;align-items:center;font-weight:600"><input type="checkbox" data-acfg="${k}" ${on ? 'checked' : ''}> ${esc(nm)} <span data-astat="${k}" style="font-size:11px;opacity:.7;font-weight:400">${statTxt}</span></label>
+                <label style="display:flex;gap:6px;align-items:center;font-weight:600;flex-wrap:wrap"><input type="checkbox" data-acfg="${k}" ${on ? 'checked' : ''}> ${esc(nm)} ${charSel} <span data-astat="${k}" style="font-size:11px;opacity:.7;font-weight:400">${statTxt}</span></label>
                 ${atomsExtra}
                 <textarea data-aov="${k}" class="text_pole textarea_compact" rows="3" placeholder="留空=自动抓取; 改动后点💾保存即覆盖冻结">${esc(shown)}</textarea>
             </div>`;
@@ -243,6 +288,26 @@ export function init(通) {
             (w2.assetCfg ??= {})[cb.dataset.acfg] = cb.checked;
             save();
             renderAssets();
+        }));
+        /* 【v3.6b】角色下拉: 切换即组装角色包+状态卡并写入覆盖字段(生成立即生效) */
+        box.querySelectorAll('[data-achar]').forEach(sel => sel.addEventListener('change', () => {
+            const w2 = 通.wp();
+            w2.assetChar = sel.value;
+            const role = getChars().find(c => c.name === sel.value) || null;
+            (w2.assetOv ??= {});
+            w2.assetOv.speech = charPackText(role);
+            w2.assetOv.state = roleStateText(role);
+            save();
+            const taS = box.querySelector('[data-aov="speech"]');
+            if (taS) taS.value = w2.assetOv.speech;
+            const stS = box.querySelector('[data-astat="speech"]');
+            if (stS) stS.textContent = '已改(角色包·所选角色)';
+            const taT = box.querySelector('[data-aov="state"]');
+            if (taT) taT.value = w2.assetOv.state;
+            const stT = box.querySelector('[data-astat="state"]');
+            if (stT) stT.textContent = '已改(状态卡·所选角色)';
+            renderAssets();
+            通.stat(`🎭 角色包/状态卡已切换为「${sel.value}」——下织入立即生效`);
         }));
         box.querySelectorAll('[data-asel]').forEach(ch => ch.addEventListener('click', () => {
             const w2 = 通.wp();
@@ -301,7 +366,6 @@ export function init(通) {
     /* ---- 绑定 ---- */
     const R = () => 通.root();
     接(R(), '#wp_atom_q', 'input', () => renderPools());
-    /* ➕ = 存入系统词池(跨工程) + 自动选中进③ (六类统一; 事件沿用旧id保对账) */
     ['事件', '契机', '转折', '口味', '事后', '定位'].forEach(cat => {
         const btnSel = cat === '事件' ? '#wp_addevb' : `[data-wpadd="${cat}"]`;
         const inpSel = cat === '事件' ? '#wp_addev' : '#wp_add_' + cat;
@@ -516,8 +580,13 @@ export function init(通) {
         const w = 通.wp();
         const box = R().querySelector('#wp_assetrows');
         if (!box) return;
-        const A = assetBlocks(w.nodes || []);
-        const autoOf = { style: A.style.text, speech: A.speech.text, state: A.state.text, atoms: A.atoms.text };
+        const role = pickChar(w);
+        const autoOf = {
+            style: assetBlocks(w.nodes || []).style.text,
+            speech: charPackText(role),
+            state: roleStateText(role),
+            atoms: assetBlocks(w.nodes || []).atoms.text
+        };
         (w.assetOv ??= {});
         box.querySelectorAll('[data-aov]').forEach(ta => {
             const k = ta.dataset.aov;
@@ -526,7 +595,7 @@ export function init(通) {
         });
         save();
         const st = S('#wp_assetstat');
-        if (st) st.textContent = '✅ 素材配置已保存(编辑框留空或与自动相同的类别恢复自动跟随)';
+        if (st) st.textContent = '✅ 素材配置已保存(角色包/状态卡基准=所选角色; 编辑框留空或与基准相同则恢复自动跟随)';
         renderAssets();
     });
     接(R(), '#wp_assetreset', 'click', () => {
@@ -534,7 +603,7 @@ export function init(通) {
         w.assetOv = { style: '', speech: '', state: '', atoms: '' };
         save(); reloadAssetRows(); renderAssets();
         const st = S('#wp_assetstat');
-        if (st) st.textContent = '🗑 已清除全部覆盖, 四类恢复自动抓取';
+        if (st) st.textContent = '🗑 已清除覆盖(角色包回落为第一个角色的语感库; 重选下拉即恢复角色包)';
     });
     接(R(), '#wp_assetreload', 'click', () => {
         reloadAssetRows();
