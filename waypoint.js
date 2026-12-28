@@ -2,7 +2,7 @@
  * 逻辑全在子文件: waypoint_lib.js(共享库) / waypoint_ui.js(界面) / waypoint_gen.js(生成引擎) / mask2.js(B表掩码)
  * 主程序顶层只声明: id / title / MROOT / errMsg / escH / html / mount —— 无任何逻辑函数
  * mount 分段守卫: 每段接线独立保护, 出错显示在面板顶部错误行, 不再静默死亡
- * 装载顺序: 共享库 → mask2(必须先于界面/引擎挂通道) → 界面 → 生成引擎
+ * 通道(通)声明在 mount 作用域: 装载链所有回调共用同一对象, 不存在作用域逃逸
  */
 import { ext, project, save, readSmart } from './core.js';
 
@@ -15,7 +15,7 @@ const escH = x => String(x ?? '').replace(/</g, '&lt;');
 
 export function html() {
     return `
-    <div class="ne-status">做什么: 完形填空式织入——定位一段文本(独立读文件/粘贴/S1借入, 不碰主程序) → 点选3~5个路标 → 生成。LLM只生成新增正文, 程序本地拼接原文(逐字保证); 全程掩码(A表+B表可开关); 生成后逐路标验收, 缺失自动补写; 结果可⤒写回源文本连续加工。被拦截时: 就地切B表/管理自加词→重试。</div>
+    <div class="ne-status">做什么: 完形填空式织入——定位一段文本(独立读文件/粘贴/S1借入, 不碰主程序) → 点选3~5个路标(六类) → 生成。LLM只生成新增正文, 程序本地拼接原文(逐字保证); 全程掩码(A表+B表可开关); 生成后逐路标验收, 缺失自动补写; 结果可⤒写回源文本连续加工。被拦截时: 就地切B表/管理自加词→重试。</div>
 
     <div class="ns-row">
         <button id="wp_ruletg" class="menu_button" style="flex:0 0 auto">规·规律库（点开展开）</button>
@@ -28,6 +28,20 @@ export function html() {
             <button id="wp_rdef" class="menu_button" style="flex:0 0 140px">↺ 恢复默认规律</button>
             <button id="wp_rexp" class="menu_button" style="flex:0 0 140px">⬇ 导出规律</button>
             <label class="menu_button" style="cursor:pointer;flex:0 0 140px">📂 导入规律<input id="wp_rimp" type="file" accept=".json" style="display:none"></label>
+        </div>
+        <div class="ns-row">
+            <button id="wp_btg" class="menu_button" style="flex:0 0 170px">🅱 B表掩码: ✅</button>
+            <span id="wp_bline" style="font-size:11px;opacity:.85;align-self:center;flex:1"></span>
+        </div>
+        <div class="ne-buttons">
+            <button id="wp_wmgb" class="menu_button" style="flex:0 0 240px">📝 自加词管理(点开展开)</button>
+        </div>
+        <div id="wp_words_box" style="display:none;border-top:1px solid var(--SmartThemeBorderColor,#555);padding-top:4px">
+            <div class="ns-row">
+                <span>新词<input id="wp_wadd_w" type="text" class="text_pole" placeholder="例: 隔门听声"></span>
+                <span>备注<input id="wp_wadd_n" type="text" class="text_pole" placeholder="可选"></span>
+            </div>
+            <div class="ne-buttons"><button id="wp_wadd" class="menu_button" style="flex:0 0 200px">➕ 添加(代号自动分配)</button></div>
         </div>
     </div>
 
@@ -167,11 +181,85 @@ export function mount(root) {
         try { S(sel).addEventListener(ev, fn); }
         catch (e) { 报错(`${sel} 接线失败: ${errMsg(e)}`); }
     }
-    let L = null;
 
-    /* 装载链: 共享库 → mask2(先挂通道) → 接线 → 界面 → 生成引擎 */
+    let L = null;                       /* 共享库命名空间(装载后填入) */
+    const 订阅表 = {};
+    const 渲染表 = {};
+
+    /* 通道声明在 mount 作用域: 装载链所有回调共用, 不存在作用域逃逸 */
+    const 通 = {
+        root: () => MROOT,
+        L: null,                        /* lib 装载后填入 */
+        TYPES: null,                    /* lib 装载后填入 */
+        MODE_LINE: null,                /* lib 装载后填入 */
+        wp: () => L.wp(),
+        pools: () => L.pools(),
+        catWords: c => L.catWords(c),
+        rules: () => L.rules(),
+        恢复默认规律: () => L.恢复默认规律(),
+        rulesBlockText: () => L.rulesBlockText(),
+        maskCfg: () => L.maskCfg(),
+        poolAtoms: () => L.poolAtoms(),
+        grams: (...a) => L.grams(...a),
+        nodeHit: (...a) => L.nodeHit(...a),
+        esc: x => L.esc(x),
+        escAttr: x => L.escAttr(x),
+        enc: (c, t) => L.enc(c, t),
+        dec: k => L.dec(k),
+        copyText: t => L.copyText(t),
+        updateSrcLen: () => L.updateSrcLen(MROOT),
+        stat: m => L.stat(MROOT, m),
+        订阅: (ev, fn) => { (订阅表[ev] ??= []).push(fn); },
+        发布: (ev, d) => { (订阅表[ev] || []).forEach(fn => { try { fn(d); } catch (e) { console.error('[WP]·' + ev, e); } }); },
+        注册渲染: (名, fn) => { 渲染表[名] = fn; },
+        全部刷新: () => { Object.entries(渲染表).forEach(([名, fn]) => { try { fn(MROOT); } catch (e) { console.error('[WP]渲染·' + 名, e); } }); }
+    };
+
+    /* 记c: 清空两段式确认(不依赖共享库, 先接线) */
+    let clearArmed = false, clearTimer = null;
+    接('#wp_clear', 'click', () => {
+        const b = S('#wp_clear');
+        if (!clearArmed) {
+            clearArmed = true;
+            b.textContent = '⚠ 再点一次确认清空';
+            b.style.background = '#7a1f1f';
+            clearTimer = setTimeout(() => {
+                clearArmed = false;
+                b.textContent = '🧹 清空';
+                b.style.background = '';
+            }, 5000);
+            return;
+        }
+        clearTimeout(clearTimer); clearArmed = false;
+        b.textContent = '🧹 清空'; b.style.background = '';
+        delete project().artifacts.waypoint;
+        save();
+        ['#wp_src', '#wp_frag', '#wp_out'].forEach(s => S(s).value = '');
+        S('#wp_kw').value = '';
+        S('#wp_pre').value = 600;
+        S('#wp_post').value = 200;
+        通.全部刷新();
+        通.stat('🧹 已清空, 可以开始新一轮');
+    });
+
+    /* 记c: 通道切换按钮(全局生效, 不依赖共享库) */
+    function chnLabel() {
+        const b = S('#wp_chn');
+        if (b) b.textContent = ext.api.mode === 'own' ? '🔀 通道：独立API' : '🔀 通道：酒馆主连接';
+    }
+    接('#wp_chn', 'click', () => {
+        ext.api.mode = ext.api.mode === 'own' ? 'st' : 'own';
+        save(); chnLabel();
+        通.stat(`🔀 通道已切换: ${ext.api.mode === 'own' ? '独立API' : '酒馆主连接'}`);
+    });
+    chnLabel();
+
+    /* 装载链: 共享库 → 回填 → mask2 → 界面 → 生成引擎 (每环失败均显示在错误行) */
     import('./waypoint_lib.js').then(lib => {
         L = lib;
+        通.L = L;
+        通.TYPES = L.TYPES;
+        通.MODE_LINE = L.MODE_LINE;
         document.head.insertAdjacentHTML('beforeend', `<style>${L.WP_CSS}</style>`);
         const w = L.wp();
         try {
@@ -184,163 +272,17 @@ export function mount(root) {
             S('#wp_scope').value = w.scope || 'ctx';
             const ordEl = S(`#wp_ord_${w.orderMode === 'forced' ? 'forced' : 'free'}`);
             if (ordEl) ordEl.checked = true;
-            S('#wp_wantprev').checked = !!w.wantPrev;
         } catch (e) { 报错('回填失败: ' + errMsg(e)); }
-
-        /* 通道: 子程序经此使用共享库与主界面 */
-        const 订阅表 = {};
-        const 渲染表 = {};
-        const 通 = {
-            root: () => MROOT,
-            L,
-            TYPES: L.TYPES,
-            wp: () => L.wp(),
-            pools: () => L.pools(),
-            catWords: c => L.catWords(c),
-            rules: () => L.rules(),
-            恢复默认规律: () => L.恢复默认规律(),
-            rulesBlockText: () => L.rulesBlockText(),
-            maskCfg: () => L.maskCfg(),
-            poolAtoms: () => L.poolAtoms(),
-            MODE_LINE: L.MODE_LINE,
-            grams: L.grams, nodeHit: L.nodeHit,
-            esc: L.esc, escAttr: L.escAttr, enc: L.enc, dec: L.dec, copyText: L.copyText,
-            updateSrcLen: () => L.updateSrcLen(MROOT),
-            stat: m => L.stat(MROOT, m),
-            订阅: (ev, fn) => { (订阅表[ev] ??= []).push(fn); },
-            发布: (ev, d) => { (订阅表[ev] || []).forEach(fn => { try { fn(d); } catch (e) { console.error('[WP]·' + ev, e); } }); },
-            注册渲染: (名, fn) => { 渲染表[名] = fn; },
-            全部刷新: () => { Object.entries(渲染表).forEach(([名, fn]) => { try { fn(MROOT); } catch (e) { console.error('[WP]渲染·' + 名, e); } }); }
-        };
-        通.注册渲染('源字数', () => L.updateSrcLen(MROOT));
-
-        /* 修④: 装载 mask2(B表) 并挂通道——必须在界面/引擎之前 */
         return import('./mask2.js').then(m2 => { 通.mask2 = m2; });
     }).then(() => {
-        /* 记c: 清空两段式确认 */
-        let clearArmed = false, clearTimer = null;
-        接('#wp_clear', 'click', () => {
-            const b = S('#wp_clear');
-            if (!clearArmed) {
-                clearArmed = true;
-                b.textContent = '⚠ 再点一次确认清空';
-                b.style.background = '#7a1f1f';
-                clearTimer = setTimeout(() => {
-                    clearArmed = false;
-                    b.textContent = '🧹 清空';
-                    b.style.background = '';
-                }, 5000);
-                return;
-            }
-            clearTimeout(clearTimer); clearArmed = false;
-            b.textContent = '🧹 清空'; b.style.background = '';
-            delete project().artifacts.waypoint;
-            save();
-            ['#wp_src', '#wp_frag', '#wp_out'].forEach(s => S(s).value = '');
-            S('#wp_kw').value = '';
-            S('#wp_pre').value = 600;
-            S('#wp_post').value = 200;
-            通.全部刷新();
-            通.stat('🧹 已清空, 可以开始新一轮');
-        });
-
-        /* 记c: 通道切换按钮(全局生效) */
-        function chnLabel() {
-            const b = S('#wp_chn');
-            if (b) b.textContent = ext.api.mode === 'own' ? '🔀 通道：独立API' : '🔀 通道：酒馆主连接';
-        }
-        接('#wp_chn', 'click', () => {
-            ext.api.mode = ext.api.mode === 'own' ? 'st' : 'own';
-            save(); chnLabel();
-            通.stat(`🔀 通道已切换: ${ext.api.mode === 'own' ? '独立API' : '酒馆主连接'}`);
-        });
-        chnLabel();
-
-        /* ① 文本区接线（每条独立守卫） */
-        接('#wp_file', 'change', async ev => {
-            const f = ev.target.files[0];
-            if (!f) return;
-            ev.target.value = '';
-            try {
-                const t = await readSmart(f);
-                const ta = S('#wp_src');
-                ta.value = ta.value ? ta.value + '\n\n' + t : t;
-                L.wp().src = ta.value; save(); 通.updateSrcLen();
-                通.stat(`✅ 已读入"${f.name}"(${t.length}字)——源文本独立于主程序`);
-            } catch (e) { 通.stat('❌ 读取失败: ' + e.message); }
-        });
-        接('#wp_pastebtn', 'click', async () => {
-            try {
-                const t = await navigator.clipboard.readText();
-                if (t) {
-                    const ta = S('#wp_src');
-                    ta.value = ta.value ? ta.value + '\n\n' + t : t;
-                    L.wp().src = ta.value; save(); 通.updateSrcLen();
-                    通.stat('✅ 已粘贴');
-                } else 通.stat('剪贴板为空');
-            } catch (e) { 通.stat('⚠ 无法读取剪贴板(手机http限制)——请长按源文本框手动粘贴, 停1~2秒再操作'); }
-        });
-        接('#wp_s1', 'click', () => {
-            const t = project().artifacts.s1_text || '';
-            if (!t) { 通.stat('❌ 主程序未载入S1(本面板可不依赖S1: 直接读文件/粘贴)'); return; }
-            const ta = S('#wp_src');
-            ta.value = ta.value ? ta.value + '\n\n' + t : t;
-            L.wp().src = ta.value; save(); 通.updateSrcLen();
-            通.stat(`✅ 已借入S1全文(${t.length}字)——副本独立, 主程序不受影响`);
-        });
-        let srcTimer = null;
-        接('#wp_src', 'input', () => {
-            if (srcTimer) clearTimeout(srcTimer);
-            srcTimer = setTimeout(() => { L.wp().src = S('#wp_src').value; save(); 通.updateSrcLen(); }, 600);
-        });
-        let fragTimer = null;
-        接('#wp_frag', 'input', () => {
-            if (fragTimer) clearTimeout(fragTimer);
-            fragTimer = setTimeout(() => {
-                const x = L.wp();
-                x.frag = S('#wp_frag').value;
-                x.fs = -1; x.fe = -1; x.origFrag = '';
-                save();
-            }, 600);
-        });
-        接('#wp_kw', 'change', () => { L.wp().kw = S('#wp_kw').value; save(); });
-        接('#wp_pre', 'change', () => { L.wp().pre = Number(S('#wp_pre').value) || 600; save(); });
-        接('#wp_post', 'change', () => { L.wp().post = Number(S('#wp_post').value) || 200; save(); });
-        接('#wp_grab', 'click', () => {
-            const src = S('#wp_src').value;
-            const kw = S('#wp_kw').value.trim();
-            if (!src) { 通.stat('❌ 源文本为空——先读文件/粘贴/S1借入'); return; }
-            if (!kw) { 通.stat('❌ 先填关键词'); return; }
-            const pos = src.indexOf(kw);
-            if (pos < 0) { 通.stat(`❌ 源文本中未找到"${kw}"`); return; }
-            const pre = Math.max(0, Number(S('#wp_pre').value) || 600);
-            const post = Math.max(0, Number(S('#wp_post').value) || 200);
-            const x = L.wp();
-            x.fs = Math.max(0, pos - pre);
-            x.fe = Math.min(src.length, pos + kw.length + post);
-            x.frag = src.slice(x.fs, x.fe);
-            save();
-            S('#wp_frag').value = x.frag;
-            通.stat(`✅ 已截取片段(${x.frag.length}字, 位置${x.fs}~${x.fe})——织入点=关键词位置, 可编辑后生成`);
-        });
-        接('#wp_takesel', 'click', () => {
-            const ta = S('#wp_src');
-            const s = ta.selectionStart ?? -1, e2 = ta.selectionEnd ?? -1;
-            if (s < 0 || e2 <= s) { 通.stat('❌ 先在源文本里选中一段文字, 再点本按钮'); return; }
-            const x = L.wp();
-            x.fs = s; x.fe = e2;
-            x.frag = ta.value.slice(s, e2);
-            save();
-            S('#wp_frag').value = x.frag;
-            通.stat(`✅ 已取所选(${x.frag.length}字)——织入点=所选开头`);
-        });
-
         /* 子模块装载（失败显示在错误行, 不再静默） */
-        import('./waypoint_ui.js').then(m => m.init(通)).catch(e => 报错('子模块「界面」加载失败: ' + errMsg(e)));
-        import('./waypoint_gen.js').then(m => m.init(通)).catch(e => 报错('子模块「生成引擎」加载失败: ' + errMsg(e)));
+        return import('./waypoint_ui.js').then(m => m.init(通)).catch(e => 报错('子模块「界面」加载失败: ' + errMsg(e)));
+    }).then(() => {
+        return import('./waypoint_gen.js').then(m => m.init(通)).catch(e => 报错('子模块「生成引擎」加载失败: ' + errMsg(e)));
+    }).then(() => {
         通.全部刷新();
         通.stat('✅ W·路标织入 全部就绪');
     }).catch(e => {
-        报错('❌ 初始化中断: ' + errMsg(e) + ' —— 请把本行文字发给开发者');
+        报错('初始化中断: ' + errMsg(e) + ' —— 请把本行文字发给开发者');
     });
 }
