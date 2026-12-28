@@ -1,7 +1,7 @@
-/* W·路标织入 — 主程序(装载器 + 界面骨架)v3.5
- * 【v3.5】D: ③′接线方案区(🧭生成/查看/编辑/✅按此出正文/方案历史)
- *          E: ③区顶 ⭐全部存档(行内⭐在ui)
- *          F: 参数区 ✏素材详情(四类勾选/编辑/保存)
+/* W·路标织入 — 主程序(装载器 + 界面骨架)v3.6
+ * 【v3.6】②选路标区统一重构: 六类同款形态(默认折叠·点标题展开·chips分组点击选/取消·描述+➕存入并自动选中)
+ *          顶部全局搜索(命中类自动展开); 事件三源(原子/接触单元/自填)合并一组内显示
+ * 其余同 v3.5: D接线方案 / E存档 / F素材面板 / B表 / 三档定档 / 还原v2 / 历史+撤销
  */
 import { ext, project, save } from './core.js';
 
@@ -12,14 +12,12 @@ let MROOT = null;
 
 export function html() {
     return `
-    <div class="ne-status" style="opacity:.7">W·路标织入 v3.5 —— 看到本行 = 运行的是本版主程序</div>
+    <div class="ne-status" style="opacity:.7">W·路标织入 v3.6 —— 看到本行 = 运行的是本版主程序</div>
     <div class="ns-row" id="wp_errbar" style="display:none;align-items:flex-start">
         <span id="wp_errline" class="ne-status" style="color:#e77;flex:1;margin:0"></span>
         <button id="wp_errclear" class="menu_button" style="flex:0 0 70px">🧹 清错</button>
     </div>
-    <div class="ne-status">做什么: 完形填空式织入——定位文本 → 点选路标 → (推荐)🧭AI出接线方案→你多轮微调→✅按方案出正文, 或直接📝生成。LLM只生成新增正文, 程序本地拼接原文(逐字保证); 掩码三档定档被拦不自动重发; 代号自动还原+残留扫描; 📎素材增强可查看/勾选/编辑/保存; 结果可⤒写回, 支持↩撤销与🕘历史。</div>
-
-    <div class="ns-row" id="wp_errbar2" style="display:none"></div>
+    <div class="ne-status">做什么: 完形填空式织入——定位文本 → 点选路标(六类统一: 点标题展开, 点选项选中→进③总栏目, 描述+➕存入系统词池并自动选中) → (推荐)🧭AI出接线方案→你多轮微调→✅按方案出正文, 或直接📝生成。LLM只生成新增正文, 程序本地拼接原文(逐字保证); 掩码三档定档被拦不自动重发; 代号自动还原+残留扫描; 📎素材增强可查看/勾选/编辑/保存; 结果可⤒写回, 支持↩撤销与🕘历史。</div>
 
     <div class="ns-row">
         <button id="wp_ruletg" class="menu_button" style="flex:0 0 auto">规·规律库(点开展开)</button>
@@ -59,35 +57,43 @@ export function html() {
     </div>
 
     <div class="wp-sec">
-        <b>② 选路标(点一下=选中, 再点=取消; 3~5个最自然; 自定义词支持 组名:词 前缀)</b>
-        <b class="cat" id="wp_hd_事件">▸ 事件 · 做什么(玩法原子 + 接触单元 + 自填)——至少1个 ▾</b>
-        <input id="wp_atom_q" type="text" class="text_pole" placeholder="🔍 搜路标(原子+词池, 留空=全部)">
-        <div id="wp_atoms" class="ne-status wp-fold" style="max-height:120px"></div>
-        <div class="ns-row">
-            <span>自由事件<input id="wp_addev" type="text" class="text_pole" placeholder="例: 车内后座 或 组名:词"></span>
-            <button id="wp_addevb" class="menu_button" style="flex:0 0 60px">➕</button>
+        <b>② 选路标(点标题展开该类; 点选项=选中→进③总栏目, 再点=取消; ➕=存入系统词池(跨工程)并自动选中)</b>
+        <input id="wp_atom_q" type="text" class="text_pole" placeholder="🔍 搜索全部路标(原子+词池, 留空=全部; 命中类自动展开)">
+        <div style="border:1px solid var(--SmartThemeBorderColor,#555);border-radius:8px;padding:4px 8px;margin:6px 0">
+            <b class="cat" id="wp_hd_事件" style="cursor:pointer">▸ 事件 · 做什么 ——至少1个 ▾</b>
+            <div id="wp_ch_事件" class="ne-status wp-fold" style="display:none;margin:4px 0 0 0"></div>
+            <div class="ns-row" style="margin:4px 0 0 0"><span>描述<input id="wp_addev" type="text" class="text_pole" placeholder="自由事件, 存入系统词池, 跨工程"></span><button id="wp_addevb" class="menu_button" style="flex:0 0 130px">➕ 存入并选中</button></div>
         </div>
-        <div id="wp_ch_事件" class="ne-status wp-fold"></div>
-        <b class="cat" id="wp_hd_契机">▸ 契机 · 为什么发生 ▾</b>
-        <div id="wp_ch_契机" class="ne-status wp-fold"></div>
-        <div class="ns-row"><span>自定义契机<input id="wp_add_契机" type="text" class="text_pole" placeholder="支持 组名:词"></span><button class="menu_button" data-wpadd="契机" style="flex:0 0 60px">➕</button></div>
-        <b class="cat" id="wp_hd_转折">▸ 转折 · 中途变量 ▾</b>
-        <div id="wp_ch_转折" class="ne-status wp-fold"></div>
-        <div class="ns-row"><span>自定义转折<input id="wp_add_转折" type="text" class="text_pole" placeholder="支持 组名:词"></span><button class="menu_button" data-wpadd="转折" style="flex:0 0 60px">➕</button></div>
-        <b class="cat" id="wp_hd_口味">▸ 口味 · 氛围倾向 ▾</b>
-        <div id="wp_ch_口味" class="ne-status wp-fold"></div>
-        <div class="ns-row"><span>自定义口味<input id="wp_add_口味" type="text" class="text_pole" placeholder="支持 组名:词"></span><button class="menu_button" data-wpadd="口味" style="flex:0 0 60px">➕</button></div>
-        <b class="cat" id="wp_hd_事后">▸ 事后 · 事后处理(决定关系走向) ▾</b>
-        <div id="wp_ch_事后" class="ne-status wp-fold"></div>
-        <div class="ns-row"><span>自定义事后<input id="wp_add_事后" type="text" class="text_pole" placeholder="支持 组名:词"></span><button class="menu_button" data-wpadd="事后" style="flex:0 0 60px">➕</button></div>
-        <b class="cat" id="wp_hd_定位">▸ 定位 · 循环回退装置 ▾</b>
-        <div id="wp_ch_定位" class="ne-status wp-fold"></div>
-        <div class="ns-row"><span>自定义定位<input id="wp_add_定位" type="text" class="text_pole" placeholder="支持 组名:词"></span><button class="menu_button" data-wpadd="定位" style="flex:0 0 60px">➕</button></div>
+        <div style="border:1px solid var(--SmartThemeBorderColor,#555);border-radius:8px;padding:4px 8px;margin:6px 0">
+            <b class="cat" id="wp_hd_契机" style="cursor:pointer">▸ 契机 · 为什么发生 ▾</b>
+            <div id="wp_ch_契机" class="ne-status wp-fold" style="display:none;margin:4px 0 0 0"></div>
+            <div class="ns-row" style="margin:4px 0 0 0"><span>描述<input id="wp_add_契机" type="text" class="text_pole" placeholder="存入系统词池, 跨工程"></span><button class="menu_button" data-wpadd="契机" style="flex:0 0 130px">➕ 存入并选中</button></div>
+        </div>
+        <div style="border:1px solid var(--SmartThemeBorderColor,#555);border-radius:8px;padding:4px 8px;margin:6px 0">
+            <b class="cat" id="wp_hd_转折" style="cursor:pointer">▸ 转折 · 中途变量 ▾</b>
+            <div id="wp_ch_转折" class="ne-status wp-fold" style="display:none;margin:4px 0 0 0"></div>
+            <div class="ns-row" style="margin:4px 0 0 0"><span>描述<input id="wp_add_转折" type="text" class="text_pole" placeholder="存入系统词池, 跨工程"></span><button class="menu_button" data-wpadd="转折" style="flex:0 0 130px">➕ 存入并选中</button></div>
+        </div>
+        <div style="border:1px solid var(--SmartThemeBorderColor,#555);border-radius:8px;padding:4px 8px;margin:6px 0">
+            <b class="cat" id="wp_hd_口味" style="cursor:pointer">▸ 口味 · 氛围倾向 ▾</b>
+            <div id="wp_ch_口味" class="ne-status wp-fold" style="display:none;margin:4px 0 0 0"></div>
+            <div class="ns-row" style="margin:4px 0 0 0"><span>描述<input id="wp_add_口味" type="text" class="text_pole" placeholder="存入系统词池, 跨工程"></span><button class="menu_button" data-wpadd="口味" style="flex:0 0 130px">➕ 存入并选中</button></div>
+        </div>
+        <div style="border:1px solid var(--SmartThemeBorderColor,#555);border-radius:8px;padding:4px 8px;margin:6px 0">
+            <b class="cat" id="wp_hd_事后" style="cursor:pointer">▸ 事后 · 事后处理(决定关系走向) ▾</b>
+            <div id="wp_ch_事后" class="ne-status wp-fold" style="display:none;margin:4px 0 0 0"></div>
+            <div class="ns-row" style="margin:4px 0 0 0"><span>描述<input id="wp_add_事后" type="text" class="text_pole" placeholder="存入系统词池, 跨工程"></span><button class="menu_button" data-wpadd="事后" style="flex:0 0 130px">➕ 存入并选中</button></div>
+        </div>
+        <div style="border:1px solid var(--SmartThemeBorderColor,#555);border-radius:8px;padding:4px 8px;margin:6px 0">
+            <b class="cat" id="wp_hd_定位" style="cursor:pointer">▸ 定位 · 循环回退装置 ▾</b>
+            <div id="wp_ch_定位" class="ne-status wp-fold" style="display:none;margin:4px 0 0 0"></div>
+            <div class="ns-row" style="margin:4px 0 0 0"><span>描述<input id="wp_add_定位" type="text" class="text_pole" placeholder="存入系统词池, 跨工程"></span><button class="menu_button" data-wpadd="定位" style="flex:0 0 130px">➕ 存入并选中</button></div>
+        </div>
         <div class="ne-buttons"><button id="wp_mgr" class="menu_button" style="flex:0 0 220px">⚙ 管理词池(删除自加词)</button></div>
     </div>
 
     <div class="wp-sec">
-        <b>③ 已选路标(行内⭐=存档入对应类词池, 跨工程; 分类标题下立即可见)</b>
+        <b>③ 路标总栏目(已选——在这里等待你排序或取消; ⭐=存档入对应类词池)</b>
         <div class="ne-buttons" style="margin:4px 0"><button id="wp_starall" class="menu_button" style="flex:0 0 220px">⭐ 全部存档入词池(重复跳过)</button></div>
         <div id="wp_nodes" class="ne-status"></div>
         <div id="wp_hint" class="ne-status" style="color:#e2a35f"></div>
