@@ -1,4 +1,4 @@
-/* W·路标织入 — 共享库 v3.4(数据层 + 纯工具 + 接线对账) 所有共享名字只声明一次 */
+/* W·路标织入 — 共享库 v3.4b(数据层 + 纯工具 + 接线对账) 所有共享名字只声明一次 */
 import { ext, project, save, bus } from './core.js';
 
 export const TYPES = ['事件', '契机', '转折', '口味', '事后', '定位'];
@@ -52,9 +52,7 @@ export const WORDS_CAP = 6000;    /* 【项8】目标字数上限 */
 export const INPUT_WARN = 12000;  /* 【项8】输入预算警告阈值 */
 export const ASSETS_CAP = 2000;   /* 【项1】素材块总字数上限 */
 
-/* ================= v3.4 接线对账(架构层·本次事故疫苗) ================= */
-/* 接() 每绑定一处自动登记; 装载链尾用 对账() diff 出"html声明了但没人绑"的缺口。
- * 实现用 querySelectorAll: 同一选择器命中多个元素(如 radio 组)时全部绑定 */
+/* ================= 接线对账 ================= */
 const HANDLED = new Set();
 export function 接(root, sel, ev, fn) {
     HANDLED.add(sel);
@@ -67,6 +65,8 @@ export const ALL_IDS = [
     '#wp_atom_q', '#wp_addevb',
     '[data-wpadd="契机"]', '[data-wpadd="转折"]', '[data-wpadd="口味"]', '[data-wpadd="事后"]', '[data-wpadd="定位"]',
     '#wp_mgr', 'input[name="wp_ord"]', '#wp_useassets',
+    /* 【v3.4b·A】B表开关+自加词管理恢复, 补回对账 */
+    '#wp_btg', '#wp_wmgb', '#wp_wadd',
     '#wp_go', '#wp_clear', '#wp_chn', '#wp_back', '#wp_undo', '#wp_histbtn',
     '#wp_copy', '#wp_dlout', '#wp_dlsrc', '#wp_errclear'
 ];
@@ -80,12 +80,15 @@ export function wp() {
         frag: '', fs: -1, fe: -1, origFrag: '',
         nodes: [], orderMode: 'free',
         scope: 'ctx', result: '',
+        genMode: 'masked-soft',   /* 【v3.4b·B】掩码定档: masked-soft | masked-hard | plain(用户定死, 不自动轮换) */
         useAssets: true,   /* 【项1】工程素材增强开关 */
         history: []        /* 【项7】生成/写回历史栈 */
     };
     w.nodes ??= []; w.hits ??= [];
-    w.history ??= [];        /* 旧工程数据兼容 */
+    w.history ??= [];
     w.useAssets ??= true;
+    /* 旧值兼容: 老数据里的 'masked' 映射为 'masked-soft' */
+    if (w.genMode !== 'masked-soft' && w.genMode !== 'masked-hard' && w.genMode !== 'plain') w.genMode = 'masked-soft';
     return w;
 }
 
