@@ -1,4 +1,4 @@
-/* W·路标织入 — 共享库 v3.6(数据层 + 三工作区 + 素材组装 + 接线对账) 所有共享名字只声明一次 */
+/* W·路标织入 — 共享库 v3.5(数据层 + 纯工具 + 素材组装 + 接线对账) 所有共享名字只声明一次 */
 import { ext, project, save, bus } from './core.js';
 
 export const TYPES = ['事件', '契机', '转折', '口味', '事后', '定位'];
@@ -45,16 +45,12 @@ export function 恢复默认规律() {
 }
 
 /* ================= 常量 ================= */
-export const HISTORY_MAX = 10;
-export const FULL_CAP = 8000;
-export const WEAVE_MARK = '‸';
-export const WORDS_CAP = 6000;
-export const INPUT_WARN = 12000;
-export const ASSETS_CAP = 2000;
-export const WORKSPACE_MAX = 3;   /* 【v3.6】三工作区 */
-
-/* 运行标志(供切换守卫查询; gen置位) */
-export const RUN = { busy: false };
+export const HISTORY_MAX = 10;    /* 历史/撤销/方案历史栈上限 */
+export const FULL_CAP = 8000;     /* scope=full 输入截断上限 */
+export const WEAVE_MARK = '‸';    /* 织入点标记符(U+2038) */
+export const WORDS_CAP = 6000;    /* 目标字数上限 */
+export const INPUT_WARN = 12000;  /* 输入预算警告阈值 */
+export const ASSETS_CAP = 2000;   /* 素材块总字数上限 */
 
 /* ================= 接线对账 ================= */
 const HANDLED = new Set();
@@ -79,55 +75,66 @@ export const ALL_IDS = [
 export function 对账(list) { return (list || ALL_IDS).filter(s => !HANDLED.has(s)); }
 export function errMsg(e) { return String((e && e.message) || e); }
 
-/* ================= v3.6 三工作区 ================= */
-function mkSlot() {
-    return {
-        name: '',
+export function wp() {
+    const p = project();
+    const w = p.artifacts.waypoint ??= {
         src: '', kw: '', pre: 600, post: 200, hits: [], curHit: -1,
         frag: '', fs: -1, fe: -1, origFrag: '',
         nodes: [], orderMode: 'free',
         scope: 'ctx', result: '',
-        genMode: 'masked-soft', anch: 300, words: 800, mode: 'during',
+        genMode: 'masked-soft',
+        useAssets: true,
+        history: [],
+        /* 【v3.5·D】接线方案 */
         plan: '', planHist: [],
-        history: []
+        /* 【v3.5·F】素材配置: 各类开关 / 覆盖文本(空=自动) / 原子细节按名开关 */
+        assetCfg: { style: true, speech: true, state: true, atoms: true },
+        assetOv: { style: '', speech: '', state: '', atoms: '' },
+        atomSel: {}
     };
+    w.nodes ??= []; w.hits ??= [];
+    w.history ??= [];
+    w.planHist ??= [];
+    w.plan ??= '';
+    w.useAssets ??= true;
+    w.assetCfg ??= { style: true, speech: true, state: true, atoms: true };
+    w.assetOv ??= { style: '', speech: '', state: '', atoms: '' };
+    w.atomSel ??= {};
+    if (w.genMode !== 'masked-soft' && w.genMode !== 'masked-hard' && w.genMode !== 'plain') w.genMode = 'masked-soft';
+    return w;
 }
-/* 元数据层: cur指针 + 三槽 + 全局字段(useAssets/assetChar; assetCfg/assetOv/atomSel为三槽共享引用)
- * 旧单份数据(p.artifacts.waypoint)自动整体迁移进工作区1, 零丢失 */
-export function wpMeta() {
-    const p = project();
-    if (!p.artifacts.waypoints || !Array.isArray(p.artifacts.waypoints.slots)) {
-        const old = p.artifacts.waypoint;
-        const base = (old && typeof old === 'object') ? old : null;
-        const g = {
-            useAssets: base ? (base.useAssets !== false) : true,
-            assetChar: base ? (base.assetChar || '') : '',
-            assetCfg: (base && base.assetCfg) ? base.assetCfg : { style: true, speech: true, state: true, atoms: true },
-            assetOv: (base && base.assetOv) ? base.assetOv : { style: '', speech: '', state: '', atoms: '' },
-            atomSel: (base && base.atomSel) ? base.atomSel : {}
-        };
-        const s0 = base || mkSlot();
-        p.artifacts.waypoints = { cur: 0, slots: [s0, mkSlot(), mkSlot()], ...g };
-        save();
-    }
-    const W = p.artifacts.waypoints;
-    while (W.slots.length < WORKSPACE_MAX) W.slots.push(mkSlot());
-    if (W.cur < 0 || W.cur >= W.slots.length) W.cur = 0;
-    /* 三槽共享全局对象引用(改一处=三处同步) */
-    W.slots.forEach(s => { s.assetCfg = W.assetCfg; s.assetOv = W.assetOv; s.atomSel = W.atomSel; });
-    return W;
-}
-/* 当前工作区对象(所有既有 通.wp() 调用自动跟随指针) */
-export function wp() {
-    const W = wpMeta();
-    return W.slots[W.cur];
-}
-/* 全局值字段访问器(useAssets/assetChar 存元数据层, 跨槽一致) */
-export function wg(key, val) {
-    const W = wpMeta();
-    if (val === undefined) return W[key];
-    W[key] = val; save();
-    return W[key];
+
+/* ================= v3.5·F 素材自动组装(唯一实现, gen/ui 共用) =================
+ * 返回 { style:{head,text}, speech:{head,text}, state:{head,text},
+ *        atoms:{head, text, names:[...], dets:[{name,text}] } }
+ * text 为空串 = 该类当前无内容 */
+export function assetBlocks(nodes) {
+    let ir = {}; bus.emit('extract:ir', { set: v => { ir = v || {}; } });
+    let chars = []; bus.emit('characters:list', { set: v => { chars = v || []; } });
+    const hero = (chars[0] || {}).name || '';
+    let speech = ''; bus.emit('characters:speech', { name: hero, set: v => { speech = v || ''; } });
+    let state = ''; bus.emit('characters:stateText', { name: hero, set: v => { state = v || ''; } });
+    let pool = []; bus.emit('lexicon:pool', { set: v => { pool = v || []; } });
+    const L1 = ir.L1 || {};
+    const samples = (L1.samples || []).slice(0, 3).map(s => '- ' + s).join('\n');
+    const style = { head: '【文风锚·例句】', text: samples ? `POV: ${L1.pov || '第三人称'}｜标签: ${(L1.tags || []).join('/')}\n${samples}` : '' };
+    const sp = String(speech || '').trim();
+    const speechB = { head: `【语感库·${hero || '主角'}】`, text: (sp && sp !== '{}') ? sp.slice(0, 600) : '' };
+    const st = String(state || '').trim();
+    const stateB = { head: '【状态卡·基准】', text: st ? st.slice(0, 300) : '' };
+    const evNames = (nodes || []).filter(n => n.type === '事件').map(n => n.text);
+    const detsList = evNames.map(nm => pool.find(a => a.name === nm)).filter(Boolean).map(a => {
+        const six = a.six ? Object.entries(a.six).filter(([, v]) => String(v || '').trim()).map(([k, v]) => `${k}:${v}`).join('｜') : '';
+        const steps = (a.steps || []).slice(0, 6).map((s, i) => `${i + 1}. ${s}`).join('\n');
+        return { name: a.name || '?', text: `◆${a.name}${six ? '｜' + six : ''}${steps ? '\n' + steps : ''}` };
+    });
+    const atoms = {
+        head: '【事件路标·原子细节】',
+        names: detsList.map(d => d.name),
+        dets: detsList,
+        text: detsList.map(d => d.text).join('\n')
+    };
+    return { style, speech: speechB, state: stateB, atoms };
 }
 
 export const esc = x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
